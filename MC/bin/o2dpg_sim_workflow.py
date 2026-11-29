@@ -646,6 +646,11 @@ fi
 # fetch the global alignment geometry
 ${{O2_ROOT}}/bin/o2-create-aligned-geometry-workflow ${{ALIEN_JDL_CCDB_CONDITION_NOT_AFTER:+--condition-not-after $ALIEN_JDL_CCDB_CONDITION_NOT_AFTER}} \
       --configKeyValues "HBFUtils.startTime={args.timestamp}" -b --run ${{REMAP_OPT}}
+GEOM_RC="$?"
+if [ ! "${{GEOM_RC}}" == "0" ]; then
+  echo "Problem during creation of the aligned geometry. Exiting."
+  exit ${{GEOM_RC}}
+fi
 
 # copy the object into the CCDB cache
 mkdir -p $ALICEO2_CCDB_LOCALCACHE/GLO/Config/GeometryAligned
