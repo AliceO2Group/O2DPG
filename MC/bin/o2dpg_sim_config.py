@@ -204,6 +204,9 @@ def create_geant_config(args, externalConfigString):
 
     add(config, {"MFTBase.buildAlignment" : "true"})
 
+    # residual MCH misalignment for simulation only, not reconstruction (falls back to MCH/Calib/Align where absent)
+    add(config, {"align-geom.mAlignPaths" : "MCH:MCH/MisCalib/Align"})
+
     # Keep the ZEM calorimeters, drop the +-113 m beam line that makes the ZDC
     # expensive to transport. --with-ZDC asks for the whole thing, and an explicit
     # "--skipModules ZDC" still removes the module altogether.

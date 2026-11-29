@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Offline tests: MC-DATA embedding switches the TPC looper generator and the QED background off."""
+"""Offline tests: default transport config keys (MC-DATA embedding switches, residual alignment) and the QED background."""
 import argparse
 import os
 import sys
@@ -30,6 +30,18 @@ class TestLoopersVeto(unittest.TestCase):
     def test_explicit_key_wins(self):
         cfg = simconfig.create_geant_config(args(data_anchoring="ctx.root"), "GenTPCLoopers.loopersVeto=false")
         self.assertEqual(cfg["GenTPCLoopers"].get("loopersVeto"), "false")
+
+
+class TestAlignPaths(unittest.TestCase):
+
+    def test_mch_residual_alignment_by_default(self):
+        cfg = simconfig.create_geant_config(args(), "")
+        self.assertEqual(cfg["align-geom"].get("mAlignPaths"), "MCH:MCH/MisCalib/Align")
+        self.assertIn("align-geom.mAlignPaths=MCH:MCH/MisCalib/Align;", simconfig.constructConfigKeyArg(cfg))
+
+    def test_explicit_key_wins(self):
+        cfg = simconfig.create_geant_config(args(), "align-geom.mAlignPaths=MCH:MCH/Other/Align")
+        self.assertEqual(cfg["align-geom"].get("mAlignPaths"), "MCH:MCH/Other/Align")
 
 
 class TestQED(unittest.TestCase):
