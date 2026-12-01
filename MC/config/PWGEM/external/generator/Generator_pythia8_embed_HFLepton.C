@@ -11,6 +11,9 @@
 using namespace Pythia8;
 
 #include <cmath>
+
+#include <fairlogger/Logger.h>
+
 namespace hf_generators
 {
     enum GenType : int {
@@ -285,12 +288,14 @@ Bool_t importParticles() override
             if(idFirstMother >=0) {
                 /// the 1st mother is from charm or beauty, i.e. is not a light-flavoured parton
                 if(idLastMother != idFirstMotherOrig) {
-                    if(idLastMother != -1) {
-                        /// idLastMother is >= 0
+                    idLastMother = findKey(mapHfParticles, idLastMother);
+                    if(idLastMother < 0) {
+                        // second mother not found, we set it to -1
+                        idLastMother = -1;
                     }
                 } else {
                     /// idLastMother is equal to idFirstMother
-                    idLastMother = idFirstMother;
+                  idLastMother = idFirstMother;
                 }
                 isFirstMotherOk = true;
             }
@@ -311,15 +316,17 @@ Bool_t importParticles() override
                 const int idMother = findKey(mapHfParticles, idMotherOrig);
                 if(idMother >= 0) {
                     /// this should mean that the mother is from HF, i.e. that we found the correct one
-                    idFirstMother = idMother;
-                    idLastMother = idFirstMother;
+                    if (idFirstMother < 0) {
+                        idFirstMother = idMother;
+                    }
+                    idLastMother = idMother;
                     foundAnyMother = true;
-                    break;
                 }
             }
             // set last mother to -1 if no mother has been found so far
             if (!foundAnyMother) {
                 idLastMother = -1;
+                idFirstMother = -1;
             }
         }
 
@@ -330,8 +337,8 @@ Bool_t importParticles() override
         /// adjust the particle mother and daughter indices
         particle.SetFirstMother((idFirstMother >= 0) ? idFirstMother + offset : idFirstMother);
         particle.SetLastMother((idLastMother >= 0) ? idLastMother + offset : idLastMother);
-            particle.SetFirstDaughter((idFirstDaughter >= 0) ? idFirstDaughter + offset : idFirstDaughter);
-            particle.SetLastDaughter((idLastDaughter >= 0) ? idLastDaughter + offset : idLastDaughter);
+        particle.SetFirstDaughter((idFirstDaughter >= 0) ? idFirstDaughter + offset : idFirstDaughter);
+        particle.SetLastDaughter((idLastDaughter >= 0) ? idLastDaughter + offset : idLastDaughter);
 
         /// copy inside this.mParticles from mGeneratorEvHF.mParticles, i.e. the particles generated in mGeneratorEvHF
         mParticles.push_back(particle);
