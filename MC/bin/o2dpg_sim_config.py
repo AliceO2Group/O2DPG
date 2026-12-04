@@ -252,7 +252,7 @@ def geom_align_configkey(alignDetectors):
     """
     return "" if alignDetectors == "all" else f";align-geom.mDetectors={alignDetectors}"
 
-# DetID detectors with a geometry, in DetID order (no TST and CTP)
+# O2 DetID names with a geometry (no TST, CTP); --onlyDet throws on any other name
 GEOMETRY_DETECTORS = ["ITS", "TPC", "TRD", "TOF", "PHS", "CPV", "EMC", "HMP", "MFT", "MCH", "MID", "ZDC", "FT0", "FV0", "FDD",
                       "FOC", "IT3", "TRK", "FT3", "FCT", "TF3", "RCH", "MI3", "ECL", "FD3"]
 
