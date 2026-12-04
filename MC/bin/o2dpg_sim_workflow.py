@@ -43,7 +43,7 @@ sys.path.append(join(dirname(__file__), '.', 'o2dpg_workflow_utils'))
 
 from o2dpg_workflow_utils import createTask, createGlobalInitTask, dump_workflow, adjust_RECO_environment, isActive, activate_detector, deactivate_detector, compute_n_workers, merge_dicts, restrict_to_detector_list
 from o2dpg_qc_finalization_workflow import include_all_QC_finalization
-from o2dpg_sim_config import create_sim_config, create_geant_config, constructConfigKeyArg, option_if_available, overwrite_config, qed_included, sim_align_detectors, geom_align_configkey, its_ideal_in_transport
+from o2dpg_sim_config import create_sim_config, create_geant_config, constructConfigKeyArg, option_if_available, overwrite_config, qed_included, sim_align_detectors, geom_align_configkey, its_ideal_in_transport, geometry_detectors
 from o2dpg_dpl_config_tools import dpl_option_from_config, TaskFinalizer, quote_if_needed
 
 # for some JAliEn interaction
@@ -630,6 +630,8 @@ with_parallel_world = 1 if args.confKey.find("useParallelWorld=1") != -1 else 0
 sim_align_dets = sim_align_detectors(args.confKey)
 geom_align_confkey = geom_align_configkey(sim_align_dets)
 its_ideal = 1 if its_ideal_in_transport(with_parallel_world, sim_align_dets) else 0
+# only the detectors in this job's geometry, so that no alignment of an absent detector is read
+geom_onlydet = geometry_detectors(builtModules, args.skipModules)
 geom_cmd = f'''
 # -- Create aligned geometry using ITS ideal alignment to avoid overlaps in geant
 ENABLEPW={with_parallel_world}
@@ -656,7 +658,7 @@ fi
 
 # fetch the global alignment geometry
 ${{O2_ROOT}}/bin/o2-create-aligned-geometry-workflow ${{ALIEN_JDL_CCDB_CONDITION_NOT_AFTER:+--condition-not-after $ALIEN_JDL_CCDB_CONDITION_NOT_AFTER}} \
-      --configKeyValues "HBFUtils.startTime={args.timestamp}{geom_align_confkey}" -b --run ${{REMAP_OPT}}
+      --onlyDet {geom_onlydet} --configKeyValues "HBFUtils.startTime={args.timestamp}{geom_align_confkey}" -b --run ${{REMAP_OPT}}
 GEOM_RC="$?"
 if [ ! "${{GEOM_RC}}" == "0" ]; then
   echo "Problem during creation of the aligned geometry. Exiting."

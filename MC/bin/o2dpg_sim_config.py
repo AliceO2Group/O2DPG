@@ -252,6 +252,17 @@ def geom_align_configkey(alignDetectors):
     """
     return "" if alignDetectors == "all" else f";align-geom.mDetectors={alignDetectors}"
 
+# DetID detectors with a geometry, in DetID order (no TST and CTP)
+GEOMETRY_DETECTORS = ["ITS", "TPC", "TRD", "TOF", "PHS", "CPV", "EMC", "HMP", "MFT", "MCH", "MID", "ZDC", "FT0", "FV0", "FDD",
+                      "FOC", "IT3", "TRK", "FT3", "FCT", "TF3", "RCH", "MI3", "ECL", "FD3"]
+
+def geometry_detectors(builtModules, skipModules):
+    """
+    The --onlyDet value for o2-create-aligned-geometry-workflow: the detectors in this job's geometry; "none" if there is none.
+    """
+    dets = [det for det in GEOMETRY_DETECTORS if det in builtModules and det not in skipModules]
+    return ",".join(dets) if dets else "none"
+
 def its_ideal_in_transport(withParallelWorld, alignDetectors):
     """
     Whether ITS is ideal in transport: without the parallel world the ideal ITS object is used, else when ITS is not aligned.
