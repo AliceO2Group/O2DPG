@@ -134,6 +134,17 @@ jobs:
       - name: Run the FileIOGraph test suite
         run: python3 -m unittest discover -s UTILS/FileIOGraph/tests -t UTILS/FileIOGraph/tests
 
+  mc-bin-tests:
+    name: MC workflow unit tests
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Run the MC/bin test suite
+        run: python3 -m unittest discover -s MC/bin/tests -p 'test_*.py'
+
   bash-harnesses:
     name: Test-harness unit tests
     runs-on: ubuntu-latest

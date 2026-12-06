@@ -61,6 +61,8 @@ print_help()
   echo "ALIEN_JDL_CCDB_CONDITION_NOT_AFTER, sets the condition_not_after timestamp for CCDB queries"
   echo "ALIEN_O2DPG_FILEGRAPH=FILE, delete intermediate files early, using a FileIOGraph report"
   echo "ALIEN_O2DPG_RESOURCES=FILE, use resource estimates learned by a pilot run instead of sampling them"
+  echo "ALIEN_O2DPG_CCDB_PREFETCH=FILE, download the CCDB objects listed by a pilot run before the first task, each with its own pin"
+  echo "ALIEN_JDL_CCDB_MC_NOT_AFTER, the MC snapshot time of the CCDB prefetch list, overriding the list's mc_not_after"
   echo "DISABLE_QC, set this to disable QC, e.g. to 1"
   echo "ALIEN_JDL_RUNANALYSISQC=1, run the AnalysisQC on the produced AO2D (needs O2Physics in the environment)"
   echo "ALIEN_JDL_DISABLE_MCPRODINFO=1, do not publish MCProdInfo to CCDB, e.g. for validation jobs that reuse a production tag"
@@ -374,6 +376,14 @@ fi
 # remainingargs="${remainingargs} ${ALIEN_JDL_O2DPG_ASYNC_RECO_TAG:+--alternative-reco-software ${ALIEN_JDL_O2DPG_ASYNC_RECO_TAG}}"
 ALIEN_JDL_O2DPG_ASYNC_RECO_FROMSTAGE=${ALIEN_JDL_O2DPG_ASYNC_RECO_FROMSTAGE:-RECO}
 remainingargs="${remainingargs} ${ALIEN_JDL_O2DPG_ASYNC_RECO_TAG:+--alternative-reco-software ${PWD}/env_async.env@${ALIEN_JDL_O2DPG_ASYNC_RECO_FROMSTAGE}}"
+# CCDB objects to download before the first task, as learned by a pilot run
+if [ -n "${ALIEN_O2DPG_CCDB_PREFETCH}" ]; then
+  if [ -f "${ALIEN_O2DPG_CCDB_PREFETCH}" ]; then
+    remainingargs="${remainingargs} --ccdb-prefetch ${ALIEN_O2DPG_CCDB_PREFETCH}"
+  else
+    echo_info "CCDB prefetch list ${ALIEN_O2DPG_CCDB_PREFETCH} not found, not prefetching"
+  fi
+fi
 # potentially add CCDB timemachine timestamp
 remainingargs="${remainingargs} ${ALIEN_JDL_CCDB_CONDITION_NOT_AFTER:+--condition-not-after ${ALIEN_JDL_CCDB_CONDITION_NOT_AFTER}}"
 

@@ -22,6 +22,7 @@
 # - pickup the final list of configKey values from the anchorConfig
 
 import sys
+import os
 import importlib.util
 import argparse
 from os import environ, mkdir
@@ -62,6 +63,7 @@ parser.add_argument('--timestamp', type=int, help="Anchoring timestamp (defaults
 parser.add_argument('--conditionDB',help="CCDB url for QC workflows", default='http://alice-ccdb.cern.ch')
 parser.add_argument('--qcdbHost',help="QCDB url for QC object uploading", default='http://ali-qcdbmc-gpn.cern.ch:8083')
 parser.add_argument('--condition-not-after', type=int, help="only consider CCDB objects not created after this timestamp (for TimeMachine)", default=3385078236000)
+parser.add_argument('--ccdb-prefetch', help="JSON list of CCDB objects to download into the local CCDB cache before any other task (see o2dpg_ccdb_prefetch.py)", default=None)
 parser.add_argument('--orbitsPerTF', type=int, help="Timeframe size in number of LHC orbits", default=32)
 parser.add_argument('--anchor-config',help="JSON file to contextualise workflow with external configs (config values etc.) for instance coming from data reco workflows.", default='')
 parser.add_argument('--overwrite-config',help="extra JSON file with configs (config values etc.) overwriting defaults or the config coming from --anchor-config", default='')
@@ -582,6 +584,17 @@ if doembedding:
       args.confKeyBkg = ';'.join(signalLoopersKeys + ['GenTPCLoopers.colsys=' + COLTYPEBKG, args.confKeyBkg])
       args.confKey = ';'.join(['GenTPCLoopers.colsys=' + COLTYPEBKG, args.confKey] + bkgLoopersKeys)
 
+# with the CCDB prefetch, the CCDB inputs of the TPC loopers are set explicitly, so that the generator reads what was prefetched
+ccdbPrefetchWorkflowEntries = []
+if args.ccdb_prefetch and len(args.data_anchoring) == 0:
+   from o2dpg_ccdb_prefetch import loopers_entries
+   loopersCCDBEntries, loopersCCDBKeys = loopers_entries([args.confKey, args.confKeyBkg] if doembedding else [args.confKey])
+   if loopersCCDBEntries is not None:
+      ccdbPrefetchWorkflowEntries += loopersCCDBEntries
+      args.confKey = ';'.join(k for k in [loopersCCDBKeys, args.confKey] if k)
+      if doembedding:
+         args.confKeyBkg = ';'.join(k for k in [loopersCCDBKeys, args.confKeyBkg] if k)
+
 workflow={}
 workflow['stages'] = []
 
@@ -680,6 +693,27 @@ with open("geomprefetcher_script.sh",'w') as f:
    f.write(geom_cmd)
 GEOM_PREFETCH_TASK['cmd'] = 'chmod +x ${PWD}/geomprefetcher_script.sh; ${PWD}/geomprefetcher_script.sh'
 workflow['stages'].append(GEOM_PREFETCH_TASK)
+
+# download the CCDB objects of a pilot's list, plus those the workflow knows itself, into the local cache before any other task
+if args.ccdb_prefetch:
+   from o2dpg_ccdb_prefetch import load_list, add_workflow_entries, workflow_entries, workflow_local_paths, LHC_ORBIT_MS
+   ccdb_prefetch_list = add_workflow_entries(load_list(args.ccdb_prefetch),
+                                             ccdbPrefetchWorkflowEntries + workflow_entries(args.run, isActive('TPC')))
+   with open('ccdbprefetch_list.json', 'w') as f:
+      json.dump(ccdb_prefetch_list, f, indent=1)
+   CCDB_PREFETCH_TASK = createTask(name='ccdbprefetch', cpu='0')
+   ccdbMCNotAfter = environ.get('ALIEN_JDL_CCDB_MC_NOT_AFTER')
+   CCDB_PREFETCH_TASK['cmd'] = ' '.join([
+      '${O2DPG_ROOT}/MC/bin/o2dpg_ccdb_prefetch.py',
+      f"--list {quote_if_needed(os.path.abspath('ccdbprefetch_list.json'))}",
+      f'--timestamp {args.timestamp}',
+      f"--span-ms {int(math.ceil(NTIMEFRAMES * int(args.orbitsPerTF) * LHC_ORBIT_MS))}",
+      f'--run {args.run}',
+      f'--mc-not-after {ccdbMCNotAfter}' if ccdbMCNotAfter else '',
+      f'--local {",".join(sorted(workflow_local_paths(with_parallel_world, its_ideal)))}',
+      f'--anchor-not-after {args.condition_not_after}' if args.condition_not_after and args.condition_not_after != 3385078236000 else '',
+      f'--remap {quote_if_needed(ccdbRemap)}' if ccdbRemap else ''])
+   workflow['stages'].append(CCDB_PREFETCH_TASK)
 
 # create/publish the GRPs and other GLO objects for consistent use further down the pipeline
 orbitsPerTF=int(args.orbitsPerTF)
@@ -2340,6 +2374,16 @@ if includeTPCResiduals:
    TPCResid_merge_task['cmd'] += '${O2DPG_ROOT}/UTILS/root_merger.py -o o2tpc_residuals.root -i $(grep -v \"^$\" tpcresidmerge_input.txt | paste -sd, -)'
    workflow['stages'].append(TPCResid_merge_task)
 
+
+# the CCDB prefetch comes before every other task
+if args.ccdb_prefetch:
+   from o2dpg_ccdb_prefetch import pin_label_conflicts, load_allowlist, DEFAULT_ALLOWLIST
+   for t in workflow['stages']:
+      if t['name'] not in ('ccdbprefetch', '__global_init_task__') and len(t['needs']) == 0:
+         t['needs'] = ['ccdbprefetch']
+   task_labels = {re.sub(r'_\d+$', '', t['name']): t['labels'] for t in workflow['stages']}
+   for path, readers in pin_label_conflicts(ccdb_prefetch_list, task_labels, load_allowlist(DEFAULT_ALLOWLIST)):
+      print(f"WARNING: CCDB prefetch allow-list keeps pin 'none' for {path}, which reconstruction reads: {', '.join(readers)}")
 
 # adjust for alternate (RECO) software environments
 adjust_RECO_environment(workflow, args.alternative_reco_software)
