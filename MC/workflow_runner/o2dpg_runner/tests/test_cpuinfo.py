@@ -15,10 +15,12 @@ def test_x86_model_family_flags_and_count(tmp_path):
 
 def test_aarch64_has_implementer_and_part(tmp_path):
     f = tmp_path / "cpuinfo"
-    f.write_text("".join(f"processor\t: {i}\nFeatures\t: fp asimd\nCPU implementer\t: 0x41\nCPU part\t: 0xd0c\n\n"
+    f.write_text("".join(f"processor\t: {i}\nFeatures\t: fp asimd sve sve2\nCPU implementer\t: 0x41\n"
+                         f"CPU architecture: 8\nCPU variant\t: 0x0\nCPU part\t: 0xd4f\nCPU revision\t: 1\n\n"
                          for i in range(2)))
-    assert cli.cpuinfo(str(f)) == {"model": "implementer 0x41 part 0xd0c", "family": None,
-                                   "model_number": None, "flags": [], "processors": 2}
+    assert cli.cpuinfo(str(f)) == {"model": None, "family": None, "model_number": None,
+                                   "flags": ["sve", "sve2"], "processors": 2, "implementer": "0x41",
+                                   "variant": "0x0", "part": "0xd4f", "revision": "1"}
 
 
 def test_missing_file_gives_nothing(tmp_path):
