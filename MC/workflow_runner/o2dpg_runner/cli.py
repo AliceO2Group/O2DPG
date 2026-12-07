@@ -36,24 +36,52 @@ def _setup_logger(name: str, logfile: str, level: int = logging.INFO) -> logging
     return logger
 
 
+CPU_FLAGS = ("avx2", "avx512f")  # vector extensions that change the speed of simulation and reconstruction
+
+
 def cpuinfo(path: str = "/proc/cpuinfo") -> dict:
-    """The processor model and the number of logical processors listed in /proc/cpuinfo."""
-    count, model, arm = 0, None, {}
+    """The processor model, family, model number, a few flags and the number of logical
+    processors listed in /proc/cpuinfo."""
+    count, first = 0, {}
     try:
         with open(path) as f:
             for line in f:
                 key, _, value = (x.strip() for x in line.partition(":"))
                 if key == "processor":
                     count += 1
-                elif key == "model name" and model is None:
-                    model = value
-                elif key in ("CPU implementer", "CPU part") and key not in arm:
-                    arm[key] = value  # aarch64 has no model name
+                elif key not in first:
+                    first[key] = value
     except OSError:
         return {}
-    if model is None and arm:
-        model = "implementer {} part {}".format(arm.get("CPU implementer"), arm.get("CPU part"))
-    return {"model": model, "processors": count}
+    model = first.get("model name")
+    if model is None and "CPU implementer" in first:  # aarch64 has no model name
+        model = "implementer {} part {}".format(first["CPU implementer"], first.get("CPU part"))
+    flags = set((first.get("flags") or first.get("Features") or "").split())
+    return {"model": model, "family": first.get("cpu family"), "model_number": first.get("model"),
+            "flags": [f for f in CPU_FLAGS if f in flags], "processors": count}
+
+
+def cgroup_limits(proc: str = "/proc/self/cgroup", root: str = "/sys/fs/cgroup") -> dict:
+    """cpu.max and memory.max of this process's cgroup (v2), as the kernel writes them."""
+    out = {}
+    try:
+        with open(proc) as f:
+            path = next(line.split("::", 1)[1].strip() for line in f if line.startswith("0::"))
+    except (OSError, StopIteration):
+        return out
+    for name in ("cpu.max", "memory.max"):
+        try:
+            with open(os.path.join(root, path.lstrip("/"), name)) as f:
+                out[name] = f.read().strip()
+        except OSError:
+            pass
+    return out
+
+
+def host_info() -> dict:
+    """Where the runner runs: the processor, the CPUs and limits it sees, and the kernel."""
+    return {"cpuinfo": cpuinfo(), "cpu_count": os.cpu_count(), "cgroup": cgroup_limits(),
+            "kernel": os.uname().release}
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -422,7 +450,7 @@ def main(argv=None) -> int:
         "in_systemd_slice": cfg.in_systemd_slice,
         "monitor_interval_cpu": cfg.monitor_interval_cpu,
         "filegraph_backends": cfg.filegraph_backends,
-        "cpuinfo": cpuinfo(),
+        "host": host_info(),
     })
     metric_logger.info(meta)
 
