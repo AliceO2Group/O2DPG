@@ -36,6 +36,26 @@ def _setup_logger(name: str, logfile: str, level: int = logging.INFO) -> logging
     return logger
 
 
+def cpuinfo(path: str = "/proc/cpuinfo") -> dict:
+    """The processor model and the number of logical processors listed in /proc/cpuinfo."""
+    count, model, arm = 0, None, {}
+    try:
+        with open(path) as f:
+            for line in f:
+                key, _, value = (x.strip() for x in line.partition(":"))
+                if key == "processor":
+                    count += 1
+                elif key == "model name" and model is None:
+                    model = value
+                elif key in ("CPU implementer", "CPU part") and key not in arm:
+                    arm[key] = value  # aarch64 has no model name
+    except OSError:
+        return {}
+    if model is None and arm:
+        model = "implementer {} part {}".format(arm.get("CPU implementer"), arm.get("CPU part"))
+    return {"model": model, "processors": count}
+
+
 def build_parser() -> argparse.ArgumentParser:
     max_system_mem = psutil.virtual_memory().total
     default_mem = 0.9 * max_system_mem / 1024.0 / 1024.0
@@ -402,6 +422,7 @@ def main(argv=None) -> int:
         "in_systemd_slice": cfg.in_systemd_slice,
         "monitor_interval_cpu": cfg.monitor_interval_cpu,
         "filegraph_backends": cfg.filegraph_backends,
+        "cpuinfo": cpuinfo(),
     })
     metric_logger.info(meta)
 
