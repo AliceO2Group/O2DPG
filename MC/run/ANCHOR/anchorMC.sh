@@ -50,6 +50,7 @@ print_help()
   echo
   echo "Optional are:"
   echo "ALIEN_JDL_CPULIMIT or CPULIMIT, set the CPU limit of the workflow runner, default: 8,"
+  echo "ALIEN_JDL_MEMLIMIT or MEMLIMIT, set the memory limit of the workflow runner in MB, default: the runner's own (90% of the host),"
   echo "NWORKERS, set the number of workers during detector transport, default: 8,"
   echo "ALIEN_JDL_SIMENGINE or SIMENGINE, choose the transport engine, default: TGeant4,"
   echo "ALIEN_JDL_WORKFLOWDETECTORS, set detectors to be taken into account, default: not-used (take the ones from async-reco)"
@@ -108,6 +109,8 @@ alien-token-info >/dev/null 2>&1
 
 # the only four where there is a real default for
 export ALIEN_JDL_CPULIMIT=${ALIEN_JDL_CPULIMIT:-${CPULIMIT:-8}}
+# the workflow runner's memory limit in MB; without it the runner takes 90% of the host's memory
+export ALIEN_JDL_MEMLIMIT=${ALIEN_JDL_MEMLIMIT:-${MEMLIMIT}}
 export ALIEN_JDL_SIMENGINE=${ALIEN_JDL_SIMENGINE:-${SIMENGINE:-TGeant4}}
 # can be passed to contain additional options that will be passed to o2dpg_sim_workflow_anchored.py and eventually to o2dpg_sim_workflow.py
 export ALIEN_JDL_ANCHOR_SIM_OPTIONS=${ALIEN_JDL_ANCHOR_SIM_OPTIONS:--gen pythia8}
@@ -458,6 +461,7 @@ fi
 
 ${O2DPG_ROOT}/MC/bin/o2_dpg_workflow_runner.py -f workflow.json -tt ${targetString}                                    \
                                                --cpu-limit ${ALIEN_JDL_CPULIMIT:-8} ${RESOURCE_ARGS}                     \
+                                               ${ALIEN_JDL_MEMLIMIT:+--mem-limit ${ALIEN_JDL_MEMLIMIT}}                \
                                                ${ALIEN_O2DPG_FILEGRAPH:+--remove-files-early ${ALIEN_O2DPG_FILEGRAPH}} \
                                                ${ALIEN_O2DPG_ADDITIONAL_WORKFLOW_RUNNER_ARGS}
 
