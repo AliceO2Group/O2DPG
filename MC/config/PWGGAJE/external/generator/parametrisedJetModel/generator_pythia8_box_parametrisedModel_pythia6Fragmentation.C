@@ -157,11 +157,13 @@ public:
 
     // thermal background pdf
     mBoltzmannPDF = new TF1("f1", "[0]*[0]*x*exp(-[0]*x)", mBkgGenPtMin, mPtInfinity);
+    mBoltzmannPDF->SetNpx(10000);
     mBoltzmannPDF->SetParameter(0, 2. / mBkgAveragePt);
 
     // collision multiplicity pdf
     mCollisionMultPDF =
         new TF1("f1", "exp([0])*pow(x,[1])", mCollMultMin, mCollMultMax);
+    mCollisionMultPDF->SetNpx(10000);
     mCollisionMultPDF->SetParameter(0, mCollMultPowerLawAmplitude);
     mCollisionMultPDF->SetParameter(1, mCollMultPowerLawExponent);
 
@@ -175,6 +177,7 @@ public:
     // the option to run with and without UE bkg probably should use biggest
     // Radius one can find with good stats for the pp PYTHIA
     mJetYieldFit = new TF1("f2", "[0]*[1]*exp(-exp(-[2]*(x-[3]))) * exp([4])*pow(x, [5]+[6]*x)", 0, mPtInfinity); // RAA * TAA * sigmoid(cutoff at [2])  * fit to fulljetSpectrum in pp PYTHIA
+    mJetYieldFit->SetNpx(10000);
     mJetYieldFit->SetParameter(0, mSglGenRAA); // rAA (single value for all pt)
     mJetYieldFit->SetParameter(1, mSglGenTAA); // <tAA>
     mJetYieldFit->SetParameter(2, msglCutoffSteepness); // steepness for the cutoff shape; higher is
