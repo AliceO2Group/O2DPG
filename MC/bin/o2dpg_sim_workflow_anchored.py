@@ -437,6 +437,55 @@ def retrieve_MinBias_CTPScaler_Rate(raw_rate_at, finaltime, trig_eff_arg, NBunch
     finalRate = coll_bunches * mu * 11245
     return finalRate, raw_rate
 
+def retrieve_field(ccdbreader, timestamp):
+    """
+    The L3 and dipole currents (A) and the nominal L3 field (kG) at a timestamp, or None.
+    """
+    _, field = ccdbreader.fetch("GLO/Config/GRPMagField", "o2::parameters::GRPMagField", timestamp = timestamp)
+    if field is None:
+       return None
+    return {"l3_current_A": float(field.getL3Current()), "dipole_current_A": float(field.getDipoleCurrent()),
+            "nominal_l3_kG": int(field.getNominalL3Field())}
+
+def default_rate_times(start, end, n = 10):
+    """
+    n timestamps (ms) evenly over [start, end]: the middle of each of n equal intervals.
+    """
+    return [int(start + (i + 0.5) * (end - start) / n) for i in range(n)]
+
+def rate_series(timestamps, rate_at):
+    """
+    The interaction rate at each timestamp (ms): raw CTP rate and the corrected rate.
+    rate_at(ts) returns (corrected, raw) as retrieve_MinBias_CTPScaler_Rate does.
+    """
+    out = []
+    for ts in timestamps:
+       rate, raw = rate_at(ts)
+       out.append({"timestamp": int(ts), "raw_hz": raw, "rate_hz": rate})
+    return out
+
+def anchoring_record(run_number, run_start, run_end, effective_run_start, collisions_end, GLOparams,
+                     effective_first_orbit, col_system, eCM, eA, eB, n_bunches, field, rates):
+    """
+    What the anchoring of a run determined, as written by --anchoring-only.
+    """
+    detectors = str(GLOparams["detList"])
+    return {"version": 1,
+            "run": run_number,
+            "sor": int(run_start), "eor": int(run_end),
+            "effective_sor": int(effective_run_start), "collisions_end": int(collisions_end),
+            "collision_system": col_system, "eCM": eCM, "eA": eA, "eB": eB,
+            "detectors": [d for d in re.split(r"[,\s]+", detectors) if d],
+            "detectors_overwritten": bool(os.getenv("ALIEN_JDL_WORKFLOWDETECTORS")),
+            "orbits_per_tf": int(GLOparams["OrbitsPerTF"]),
+            "first_orbit": int(GLOparams["FirstOrbit"]), "last_orbit": int(GLOparams["LastOrbit"]),
+            "effective_first_orbit": int(effective_first_orbit),
+            "colliding_bunches": int(n_bunches),
+            "field": field,
+            "interaction_rate": rates,
+            "o2dpg_version": os.getenv("O2DPG_RELEASE") or os.getenv("O2DPG_VERSION"),
+            "o2dpg_root": os.getenv("O2DPG_ROOT")}
+
 def determine_timestamp(sor, eor, splitinfo, cycle, ntf, HBF_per_timeframe = 256):
     """
     Determines the timestamp and production offset variable based
@@ -623,6 +672,10 @@ def main():
     parser.add_argument("--orbitsPerTF", type=str, help="Force a certain orbits-per-timeframe number; Automatically taken from CCDB if not given.", default="")
     parser.add_argument('--publish-mcprodinfo', action='store_true', default=False, help="Publish MCProdInfo metadata to CCDB")
     parser.add_argument('--timeframeID', type=int, help="If given, anchor to this specific timeframe id within a run. Takes precendence over determination based on (split-id, prod-split, cycle)", default=-1)
+    parser.add_argument('--anchoring-only', dest="anchoring_only", type=str, default="", metavar="FILE",
+                        help="Write what the anchoring determined for the run to this JSON file and exit before making the workflow")
+    parser.add_argument('--rate-at', dest="rate_at", type=str, default="",
+                        help="With --anchoring-only: comma-separated timestamps (ms) at which to give the interaction rate; default 10 points evenly over the run")
     parser.add_argument('forward', nargs=argparse.REMAINDER) # forward args passed to actual workflow creation
     args = parser.parse_args()
     print (args)
@@ -710,6 +763,19 @@ def main():
          # the ramp-up shift must be a multiple of the final orbitsPerTF
          effective_run_start, effective_first_orbit = anchor_origin(run_start, GLOparams["FirstOrbit"], GLOparams["OrbitsPerTF"], ITS_rampup, args.timeframeID != -1)
          mid_run_timestamp = (effective_run_start + run_end) // 2
+
+    if args.anchoring_only:
+       n_bunches = grplhcif.getBunchFilling().getNBunches()
+       times = [int(t) for t in args.rate_at.split(",") if t.strip()] if args.rate_at else default_rate_times(effective_run_start, run_end)
+       rate_at = lambda ts: retrieve_MinBias_CTPScaler_Rate(raw_rate_at, ts, args.trig_eff, n_bunches, ColSystem, eCM, args.run_number)
+       record = anchoring_record(args.run_number, run_start, GLOparams["EOR"], effective_run_start, run_end, GLOparams,
+                                 effective_first_orbit, ColSystem, eCM, eA, eB, n_bunches,
+                                 retrieve_field(ccdbreader, int(mid_run_timestamp)), rate_series(times, rate_at))
+       record["ctp_source"] = ctp_source
+       with open(args.anchoring_only, "w") as f:
+          json.dump(record, f, indent=1)
+       print(f"Anchoring of run {args.run_number} written to {args.anchoring_only}")
+       return 0
 
     # determine timestamp, and production offset for the final MC job to run
     timestamp = 0
