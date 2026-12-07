@@ -36,12 +36,15 @@ def _setup_logger(name: str, logfile: str, level: int = logging.INFO) -> logging
     return logger
 
 
-CPU_FLAGS = ("avx2", "avx512f")  # vector extensions that change the speed of simulation and reconstruction
+CPU_FLAGS = ("avx2", "avx512f", "sve", "sve2")  # vector extensions, x86 and aarch64
+# aarch64 identifies its cores by these instead of a model name, family and model number
+ARM_ID = {"CPU implementer": "implementer", "CPU variant": "variant", "CPU part": "part",
+          "CPU revision": "revision"}
 
 
 def cpuinfo(path: str = "/proc/cpuinfo") -> dict:
-    """The processor model, family, model number, a few flags and the number of logical
-    processors listed in /proc/cpuinfo."""
+    """The processor model, family, model number (or the aarch64 core ids), a few flags and
+    the number of logical processors listed in /proc/cpuinfo."""
     count, first = 0, {}
     try:
         with open(path) as f:
@@ -53,12 +56,12 @@ def cpuinfo(path: str = "/proc/cpuinfo") -> dict:
                     first[key] = value
     except OSError:
         return {}
-    model = first.get("model name")
-    if model is None and "CPU implementer" in first:  # aarch64 has no model name
-        model = "implementer {} part {}".format(first["CPU implementer"], first.get("CPU part"))
     flags = set((first.get("flags") or first.get("Features") or "").split())
-    return {"model": model, "family": first.get("cpu family"), "model_number": first.get("model"),
-            "flags": [f for f in CPU_FLAGS if f in flags], "processors": count}
+    out = {"model": first.get("model name"), "family": first.get("cpu family"),
+           "model_number": first.get("model"),
+           "flags": [f for f in CPU_FLAGS if f in flags], "processors": count}
+    out.update({ARM_ID[k]: v for k, v in first.items() if k in ARM_ID})
+    return out
 
 
 def cgroup_limits(proc: str = "/proc/self/cgroup", root: str = "/sys/fs/cgroup") -> dict:
