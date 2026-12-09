@@ -30,8 +30,7 @@ public:
 
   void calculateWeights(std::vector<int> &pdgs) {
     for (int pdg : pdgs) {
-      TLorentzVector mom(0., 0., 0.,
-                        mPythia.particleData.m0(pdg));
+      TLorentzVector mom(0., 0., 0., mPythia.particleData.m0(pdg));
       LOG(info) << "Starting fake decay of PDG = " << pdg
                 << ", mass = " << mom.M();
       Decay(pdg, &mom);      
