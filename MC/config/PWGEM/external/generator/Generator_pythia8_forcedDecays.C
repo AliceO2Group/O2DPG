@@ -29,9 +29,11 @@ public:
 
 
   void calculateWeights(std::vector<int> &pdgs) {
-    TLorentzVector mom = TLorentzVector(0., 0., 0., 9999999.);
     for (int pdg : pdgs) {
-      Decay(pdg, &mom); // do one fake decay to initalize everything correctly
+      TLorentzVector mom(0., 0., 0., mPythia.particleData.m0(pdg));
+      LOG(info) << "Starting fake decay of PDG = " << pdg
+                << ", mass = " << mom.M();
+      Decay(pdg, &mom);      
       auto particleData = mPythia.particleData.particleDataEntryPtr(pdg);
       double weight = 0.;
       for (int c = 0; c < particleData->sizeChannels(); c++) {
