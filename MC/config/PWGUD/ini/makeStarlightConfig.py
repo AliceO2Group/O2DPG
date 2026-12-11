@@ -9,7 +9,8 @@ parser = argparse.ArgumentParser(description='Make Starlight configuration',
                                  formatter_class=argparse.ArgumentDefaultsHelpFormatter)
 
 parser.add_argument('--collType',default='PbPb', choices=['PbPb', 'pPb', 'Pbp', 'pp', 'OO', 'pO', 'Op', 'NeNe'],
-                   help='Colission system')
+                   help='Collision system in the LHC order: the first species is LHC beam 1, moving towards the C side (-z) at ALICE, '
+                        'the second is LHC beam 2, moving towards the A side (+z). The 2025 p-O run is pO')
 
 parser.add_argument('--eCM', type=float, default='5360',
                     help='Centre-of-mass energy')
@@ -25,7 +26,9 @@ parser.add_argument('--output', default='GenStarlight.ini',
                     help='Where to write the configuration')
 
 parser.add_argument('--extraPars', default='',
-                    help='Extra parameters for SL config')
+                    help='Extra parameters for SL config, separated by ";". They are passed to STARlight as they are and use its beam numbering: '
+                         'STARlight beam 1 moves in +z and is the second species of --collType, STARlight beam 2 moves in -z and is the first species '
+                         '(for pO: BEAM_1_GAMMA is the gamma of the oxygen, BEAM_2_GAMMA the gamma of the proton)')
 
 parser.add_argument('--dpmjetConf', default='',
                     help='DPMJET config file')
@@ -39,7 +42,7 @@ args = parser.parse_args()
 if args.nOOn:
     args.extraPars = 'BREAKUP_MODE = 4'
 
-# (projectile Z, A, target Z, A) for each collision system
+# (projectile Z, A, target Z, A) for each collision system; projectile = first species = LHC beam 1 (-z), target = second species = LHC beam 2 (+z)
 beams = {
     'PbPb': (82, 208, 82, 208),
     'pPb':  (1, 1, 82, 208),

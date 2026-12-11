@@ -60,6 +60,8 @@ class GeneratorStarlight_class : public Generator
 
   void selectConfiguration(std::string val) { mSelectedConfiguration = val; };
   void setExtraParams(std::string val) { mExtraParams = val; };
+  // The beams are given in the LHC order: beam1 is LHC beam 1 (clockwise), which moves towards the C side (-z) at ALICE,
+  // beam2 is LHC beam 2 (anticlockwise), which moves towards the A side (+z). They are kept as proj (LHC beam 1) and targ (LHC beam 2).
   void setCollisionSystem(float energyCM, int beam1Z, int beam1A, int beam2Z, int beam2A) {eCM = energyCM; projZ=beam1Z; projA=beam1A; targZ=beam2Z; targA=beam2A;};
   bool setParameter(std::string line) {
   if (not mInputParameters.setParameter(line)){
@@ -78,11 +80,12 @@ class GeneratorStarlight_class : public Generator
   {
     Generator::Init();
 
-  float beam1energy = TMath::Sqrt(Double_t(projZ)/projA*targA/targZ)*eCM/2;
-  float beam2energy = TMath::Sqrt(Double_t(projA)/projZ*targZ/targA)*eCM/2;
-  float gamma1  = beam1energy/0.938272;
-  float gamma2  = beam2energy/0.938272;
-  float rapMax = 4.1 + 0.5*(TMath::ACosH(gamma2)-TMath::ACosH(gamma1));
+  // energy per nucleon and Lorentz gamma of each species: proj = LHC beam 1 (-z), targ = LHC beam 2 (+z)
+  float projEnergy = TMath::Sqrt(Double_t(projZ)/projA*targA/targZ)*eCM/2;
+  float targEnergy = TMath::Sqrt(Double_t(projA)/projZ*targZ/targA)*eCM/2;
+  float projGamma  = projEnergy/0.938272;
+  float targGamma  = targEnergy/0.938272;
+  float rapMax = 4.1 + 0.5*(TMath::ACosH(projGamma)-TMath::ACosH(targGamma));
   float dy = 0.01;
 
   const struct SLConfig {
@@ -188,12 +191,14 @@ class GeneratorStarlight_class : public Generator
 
   unsigned int random_seed = generateRandomSeed();
 
+  // STARlight convention: beam 1 moves in +z, beam 2 in -z.
+  // Hence STARlight beam 1 = targ (LHC beam 2, +z) and STARlight beam 2 = proj (LHC beam 1, -z), for Z, A and gamma
   setParameter(Form("BEAM_1_Z     =    %3i    #Z of target",targZ));
   setParameter(Form("BEAM_1_A     =    %3i    #A of target",targA));
   setParameter(Form("BEAM_2_Z     =    %3i    #Z of projectile",projZ));
   setParameter(Form("BEAM_2_A     =    %3i    #A of projectile",projA));
-  setParameter(Form("BEAM_1_GAMMA = %6.1f    #Gamma of the target",gamma1));
-  setParameter(Form("BEAM_2_GAMMA = %6.1f    #Gamma of the projectile",gamma2));
+  setParameter(Form("BEAM_1_GAMMA = %6.1f    #Gamma of the target",targGamma));
+  setParameter(Form("BEAM_2_GAMMA = %6.1f    #Gamma of the projectile",projGamma));
   setParameter(Form("W_MAX        =   %.1f    #Max value of w",slConfig[idx].wmax));
   setParameter(Form("W_MIN        =   %.1f    #Min value of w",slConfig[idx].wmin));
   setParameter(Form("W_N_BINS     =    %3i    #Bins i w",slConfig[idx].nwbins));
