@@ -613,6 +613,86 @@ void markCrossEventTrackReferences(TDirectory* inputDirectory,
               << " out-of-range reconstructed-collision references\n";
   }
 }
+void markCrossEventCaloReferences(TDirectory* inputDirectory,
+                                 const std::vector<char>& isInterestingRecoCollision,
+                                 const std::vector<int>& particleMcCollisionId,
+                                 const std::vector<int>& subGeneratorIdByCollision,
+                                 int minimumBiasSubGeneratorId,
+                                 std::vector<char>& keepParticle,
+                                 std::vector<int>& motherWorkList,
+                                 std::vector<int>& crossEventSeeds,
+                                 LabelDiagnostics& diagnostics) {
+  auto* labelTree = dynamic_cast<TTree*>(inputDirectory->Get("O2mccalolabel_001"));
+  if (!labelTree) {
+    return;
+  }
+  auto* caloTree = findTree(inputDirectory, {"O2calo", "O2calo_001", "O2calo_000"});
+  auto* collisionTree = findCollisionTree(inputDirectory);
+  if (!caloTree || !collisionTree || caloTree->GetEntries() != labelTree->GetEntries() ||
+      !caloTree->GetBranch("fIndexBCs") || !collisionTree->GetBranch("fIndexBCs") ||
+      !labelTree->GetBranch("fIndexArrayMcParticles_size") || !labelTree->GetBranch("fIndexArrayMcParticles")) {
+    std::cerr << "Warning: cannot identify calorimeter cross-event associations; seeding skipped\n";
+    return;
+  }
+  if (labelTree->GetMaximum("fIndexArrayMcParticles_size") > kMaxCaloLabels) {
+    std::cerr << "Error: maximum number of calorimeter labels exceeds buffer size\n";
+    return;
+  }
+  int bcId = -1;
+  std::unordered_set<int> interestingBCs;
+  collisionTree->SetBranchAddress("fIndexBCs", &bcId);
+  for (Long64_t row = 0; row < collisionTree->GetEntries(); ++row) {
+    collisionTree->GetEntry(row);
+    if (bcId >= 0 && isInterestingRecoCollision[row]) {
+      interestingBCs.insert(bcId);
+    }
+  }
+  collisionTree->ResetBranchAddresses();
+  int idsSize = 0;
+  int ids[kMaxCaloLabels] = {};
+  caloTree->SetBranchAddress("fIndexBCs", &bcId);
+  labelTree->SetBranchAddress("fIndexArrayMcParticles_size", &idsSize);
+  labelTree->SetBranchAddress("fIndexArrayMcParticles", ids);
+  Long64_t crossEventMatches = 0;
+  Long64_t newlyMarked = 0;
+  for (Long64_t row = 0; row < labelTree->GetEntries(); ++row) {
+    caloTree->GetEntry(row);
+    if (!interestingBCs.count(bcId)) {
+      continue;
+    }
+    labelTree->GetEntry(row);
+    for (int labelIndex = 0; labelIndex < idsSize; ++labelIndex) {
+      const int mcParticleId = ids[labelIndex];
+      if (mcParticleId < 0 || mcParticleId >= static_cast<int>(particleMcCollisionId.size())) {
+        continue;
+      }
+      const int mcCollisionId = particleMcCollisionId[mcParticleId];
+      if (mcCollisionId < 0 || mcCollisionId >= static_cast<int>(subGeneratorIdByCollision.size())) {
+        continue;
+      }
+      if (isInterestingSubGenerator(subGeneratorIdByCollision[mcCollisionId], minimumBiasSubGeneratorId)) {
+        continue;
+      }
+      ++crossEventMatches;
+      if (std::find(crossEventSeeds.begin(), crossEventSeeds.end(), mcParticleId) == crossEventSeeds.end()) {
+        crossEventSeeds.push_back(mcParticleId);
+      }
+      if (!keepParticle[mcParticleId]) {
+        keepParticle[mcParticleId] = 1;
+        motherWorkList.push_back(mcParticleId);
+        ++newlyMarked;
+      }
+    }
+  }
+  caloTree->ResetBranchAddresses();
+  labelTree->ResetBranchAddresses();
+  diagnostics.crossEventAssociations = crossEventMatches;
+  diagnostics.uniqueParticlesAdded = newlyMarked;
+  std::cout << "O2mccalolabel_001: found " << crossEventMatches
+            << " interesting-reco -> non-interesting-MC associations; added "
+            << newlyMarked << " MC particles to the keep set\n";
+}
+
 bool rewriteMCParticles(TDirectory* inputDirectory,
                          TDirectory* outputDirectory,
                          const std::vector<int>& subGeneratorIdByCollision,
@@ -760,10 +840,12 @@ bool rewriteMCParticles(TDirectory* inputDirectory,
                                 motherWorkList,
                                 crossEventSeeds,
                                 diagnostics.fwd);
+  LabelDiagnostics caloDiagnostics;
+  markCrossEventCaloReferences(inputDirectory, isInterestingRecoCollision, particleMcCollisionId, subGeneratorIdByCollision, minimumBiasSubGeneratorId, keepParticle, motherWorkList, crossEventSeeds, caloDiagnostics);
   diagnostics.particlesCrossEventAdded =
     diagnostics.tracks.uniqueParticlesAdded +
     diagnostics.mft.uniqueParticlesAdded +
-    diagnostics.fwd.uniqueParticlesAdded;
+    diagnostics.fwd.uniqueParticlesAdded + caloDiagnostics.uniqueParticlesAdded;
   // Keep all descendants recursively for the genuine cross-event seed particles.
   // Every newly retained descendant is also added to the mother-ancestry work list
   // so that every retained particle still has valid mother references.
