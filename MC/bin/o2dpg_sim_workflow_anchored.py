@@ -465,7 +465,7 @@ def rate_series(timestamps, rate_at):
     return out
 
 def anchoring_record(run_number, run_start, run_end, effective_run_start, collisions_end, GLOparams,
-                     effective_first_orbit, col_system, eCM, eA, eB, n_bunches, field, rates):
+                     effective_first_orbit, col_system, eCM, e1, e2, n_bunches, field, rates):
     """
     What the anchoring of a run determined, as written by --anchoring-only.
     """
@@ -474,7 +474,7 @@ def anchoring_record(run_number, run_start, run_end, effective_run_start, collis
             "run": run_number,
             "sor": int(run_start), "eor": int(run_end),
             "effective_sor": int(effective_run_start), "collisions_end": int(collisions_end),
-            "collision_system": col_system, "eCM": eCM, "eA": eA, "eB": eB,
+            "collision_system": col_system, "eCM": eCM, "e1": e1, "e2": e2,
             "detectors": [d for d in re.split(r"[,\s]+", detectors) if d],
             "detectors_overwritten": bool(os.getenv("ALIEN_JDL_WORKFLOWDETECTORS")),
             "orbits_per_tf": int(GLOparams["OrbitsPerTF"]),
@@ -710,18 +710,24 @@ def main():
 
     # determine some fundamental physics quantities
     eCM = grplhcif.getSqrtS()
-    eA = grplhcif.getBeamEnergyPerNucleonInGeV(o2.constants.lhc.BeamDirection.BeamC)
-    eB = grplhcif.getBeamEnergyPerNucleonInGeV(o2.constants.lhc.BeamDirection.BeamA)
-    A1 = grplhcif.getAtomicNumberB1()
-    A2 = grplhcif.getAtomicNumberB2()
+    # The beams are kept in the LHC order of GRPLHCIF: beam 1 circulates clockwise and moves towards
+    # the C side (-z) at ALICE, beam 2 circulates anticlockwise and moves towards the A side (+z).
+    # GRPLHCIF holds beam 1 in its BeamC slot and beam 2 in its BeamA slot.
+    # The collision system is named (beam 1)(beam 2) and the energies are passed as -e1/-e2;
+    # o2dpg_sim_workflow.py translates this order to the one of the generator.
+    e1 = grplhcif.getBeamEnergyPerNucleonInGeV(o2.constants.lhc.BeamDirection.BeamC)
+    e2 = grplhcif.getBeamEnergyPerNucleonInGeV(o2.constants.lhc.BeamDirection.BeamA)
+    Z1 = grplhcif.getAtomicNumberB1()
+    Z2 = grplhcif.getAtomicNumberB2()
 
     # determine collision system and energy
     print ("Determined eCM ", eCM)
-    print ("Determined eA ", eA)
-    print ("Determined eB ", eB)
-    print ("Determined atomic number A1 ", A1)
-    print ("Determined atomic number A2 ", A2)
+    print ("Determined e1 (energy per nucleon of LHC beam 1, moving in -z) ", e1)
+    print ("Determined e2 (energy per nucleon of LHC beam 2, moving in +z) ", e2)
+    print ("Determined atomic number Z1 of LHC beam 1 ", Z1)
+    print ("Determined atomic number Z2 of LHC beam 2 ", Z2)
     ColSystem = ""
+    # name: (Z of LHC beam 1, Z of LHC beam 2)
     col_systems = {
         "pp": (1, 1),
         "pO": (1, 8),
@@ -731,12 +737,12 @@ def main():
         "PbPb": (82, 82)
     }
     # check if we have a known collision system
-    for system, (a1, a2) in col_systems.items():
-        if A1 == a1 and A2 == a2:
+    for system, (z1, z2) in col_systems.items():
+        if Z1 == z1 and Z2 == z2:
             ColSystem = system
             break
     if ColSystem == "":
-        print(f"ERROR: Unknown collision system for A1={A1}, A2={A2}. Check the GRPLHCIF object.")
+        print(f"ERROR: Unknown collision system for Z1={Z1}, Z2={Z2}. Check the GRPLHCIF object.")
         exit(1)
 
     print ("Collision system ", ColSystem)
@@ -769,7 +775,7 @@ def main():
        times = [int(t) for t in args.rate_at.split(",") if t.strip()] if args.rate_at else default_rate_times(effective_run_start, run_end)
        rate_at = lambda ts: retrieve_MinBias_CTPScaler_Rate(raw_rate_at, ts, args.trig_eff, n_bunches, ColSystem, eCM, args.run_number)
        record = anchoring_record(args.run_number, run_start, GLOparams["EOR"], effective_run_start, run_end, GLOparams,
-                                 effective_first_orbit, ColSystem, eCM, eA, eB, n_bunches,
+                                 effective_first_orbit, ColSystem, eCM, e1, e2, n_bunches,
                                  retrieve_field(ccdbreader, int(mid_run_timestamp)), rate_series(times, rate_at))
        record["ctp_source"] = ctp_source
        with open(args.anchoring_only, "w") as f:
@@ -839,12 +845,18 @@ def main():
     # NOTE: forwardargs can - in principle - contain some of the arguments that are appended here. 
     # However, the last passed argument wins, so they would be overwritten. If this should not happen, the option
     # needs to be handled as further below:
-    energyarg = (" -eCM " + str(eCM)) if A1 == A2 else (" -eA " + str(eA) + " -eB " + str(eB))
+    energyarg = (" -eCM " + str(eCM)) if Z1 == Z2 else (" -e1 " + str(e1) + " -e2 " + str(e2))
     forwardargs += " -tf " + str(args.tf) + " --sor " + str(effective_run_start) + " --timestamp " + str(timestamp) + " --production-offset " + str(prod_offset) + " -run " + str(args.run_number) + " --run-anchored --first-orbit "       \
                    + str(effective_first_orbit) + " --orbitsPerTF " + str(GLOparams["OrbitsPerTF"]) + str(energyarg)
     # the following options can be overwritten/influenced from the outside
-    if not re.search(r'(?<!\S)-col(?=[\s=])', forwardargs):
+    user_col = re.search(r'(?<!\S)-col(?:\s+|=)(\S+)', forwardargs)
+    if not user_col:
        forwardargs += ' -col ' + ColSystem
+    elif Z1 != Z2 and user_col.group(1) != ColSystem:
+       # for two different species the order in the name fixes the beam directions; it has to be the one of the run
+       print(f"ERROR: -col {user_col.group(1)} was given, but run {args.run_number} is {ColSystem} "
+             f"(first species = LHC beam 1). Remove -col or give -col {ColSystem}.")
+       exit(1)
     if not '--readoutDets' in forwardargs:
        forwardargs += ' --readoutDets ' + GLOparams['detList']
     if not '-field' in forwardargs:

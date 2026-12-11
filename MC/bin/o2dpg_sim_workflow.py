@@ -82,9 +82,11 @@ parser.add_argument('-interactionRate',help='Interaction rate, used in digitizat
 parser.add_argument('-bcPatternFile',help='Bunch crossing pattern file, used in digitization (a file name or "ccdb")', default='')
 parser.add_argument('-meanVertexPerRunTxtFile',help='Txt file with mean vertex settings per run', default='')
 parser.add_argument('-eCM',help='CMS energy', default=-1)
-parser.add_argument('-eA',help='Beam A energy', default=-1) #6369 PbPb, 2.510 pp 5 TeV, 4 pPb
-parser.add_argument('-eB',help='Beam B energy', default=-1)
-parser.add_argument('-col',help='collision system: pp, PbPb, pPb, Pbp, ..., in case of embedding collision system of signal', default='pp')
+parser.add_argument('-e1',help='Energy per nucleon of LHC beam 1 (clockwise, moving in -z at ALICE): the first species of -col', default=-1)
+parser.add_argument('-e2',help='Energy per nucleon of LHC beam 2 (anticlockwise, moving in +z at ALICE): the second species of -col', default=-1)
+parser.add_argument('-eA',help='Beam energy for two beams of the same species only (-eB defaults to -eA). For different species use -e1 and -e2.', default=-1) #6369 PbPb, 2.510 pp 5 TeV
+parser.add_argument('-eB',help='See -eA', default=-1)
+parser.add_argument('-col',help='collision system: pp, PbPb, pPb, Pbp, ...; the first species is LHC beam 1 (moving in -z at ALICE), the second LHC beam 2 (+z). In case of embedding collision system of signal', default='pp')
 parser.add_argument('-field',help='L3 field rounded to kGauss, allowed values: +-2,+-5 and 0; +-5U for uniform field; or "ccdb" to take from conditions database', default='ccdb')
 qed_group = parser.add_mutually_exclusive_group()
 qed_group.add_argument('--with-qed', dest='with_qed', action='store_true', default=False, help='Force-enable QED background contribution (on by default for same-species heavy-ion collisions such as Pb-Pb)')
@@ -498,8 +500,6 @@ SIMSEED = random.randint(1, 900000000 - NTIMEFRAMES - 1) # PYTHIA maximum seed i
 
 # ---- initialize global (physics variables) for signal parts ----
 ECMS=float(args.eCM)
-EBEAMA=float(args.eA)
-EBEAMB=float(args.eB)
 NSIGEVENTS=args.ns
 GENERATOR=args.gen
 if GENERATOR =='':
@@ -528,20 +528,45 @@ PTHATMIN=float(args.ptHatMin)
 PTHATMAX=float(args.ptHatMax)
 
 colsys = {'pp':[2212,2212], 'pPb':[2212,1000822080], 'Pbp':[1000822080,2212], 'PbPb':[1000822080,1000822080], 'pO':[2212,1000080160], 'Op':[1000080160,2212], 'HeO':[1000020040,1000080160], 'OHe':[1000080160,1000020040], 'OO':[1000080160,1000080160], 'NeNe':[1000100200,1000100200]}
+def generator_beams(coltype):
+   """
+   Translates the beams from the LHC order to the generator order.
+
+   -col, -e1 and -e2 follow the LHC (as GLO/Config/GRPLHCIF does): the first species of the collision
+   system is beam 1 (clockwise), which moves towards the C side (-z) at ALICE, the second species is
+   beam 2 (anticlockwise), which moves towards the A side (+z).
+   The generators (Pythia8: Beams:idA, Beams:eA) call "A" the beam moving in +z and "B" the one moving
+   in -z. Hence generator beam A = LHC beam 2 and generator beam B = LHC beam 1.
+
+   Returns (PDG A, PDG B, energy A, energy B); an energy that was not given is negative.
+   """
+   pdg1, pdg2 = colsys[coltype]
+   e1, e2, eA, eB = float(args.e1), float(args.e2), float(args.eA), float(args.eB)
+   if (eA > 0 or eB > 0) and (e1 > 0 or e2 > 0):
+      print('o2dpg_sim_workflow: Error! Give either -e1/-e2 or -eA/-eB, not both')
+      exit(1)
+   if eA > 0 or eB > 0:
+      if pdg1 != pdg2:
+         print('o2dpg_sim_workflow: Error! -eA/-eB do not say which beam moves in which direction and are not '
+               'accepted for %s. Use -e1 (LHC beam 1, first species, -z) and -e2 (LHC beam 2, second species, +z)' % coltype)
+         exit(1)
+      # same species: the direction does not matter
+      return pdg2, pdg1, eA, eB
+   return pdg2, pdg1, e2, e1
+
 # translate here collision type to PDG of allowed particles
 COLTYPE=args.col
 if COLTYPE in colsys.keys():
-   PDGA=colsys[COLTYPE][0]
-   PDGB=colsys[COLTYPE][1]
+   PDGA, PDGB, EBEAMA, EBEAMB = generator_beams(COLTYPE)
 else:
    print('o2dpg_sim_workflow: Error! Unknown collision system %s' % COLTYPE)
    exit(1)
 
 doembedding=True if args.embedding=='True' or args.embedding==True else False
 
-# If not set previously, set beam energy B equal to A
-if EBEAMB < 0 and ECMS < 0:
-   EBEAMB=EBEAMA
+# If only one beam energy is set, use it for both beams
+if ECMS < 0 and (EBEAMA < 0) != (EBEAMB < 0):
+   EBEAMA=EBEAMB=max(EBEAMA, EBEAMB)
    print('o2dpg_sim_workflow: Set beam energy same in A and B beams')
    if PDGA != PDGB:
       print('o2dpg_sim_workflow: Careful! Set same energies for different particle beams!')
@@ -814,16 +839,13 @@ if doembedding:
 
         # PDG translation for background
         if COLTYPEBKG in colsys.keys():
-           PDGABKG=colsys[COLTYPEBKG][0]
-           PDGBBKG=colsys[COLTYPEBKG][1]
+           PDGABKG, PDGBBKG, EBEAMABKG, EBEAMBBKG = generator_beams(COLTYPEBKG)
         else:
            print('o2dpg_sim_workflow: Error! Unknown background collision system %s' % COLTYPEBKG)
            exit(1)
 
         PROCESSBKG=args.procBkg
         ECMSBKG=float(args.eCM)
-        EBEAMABKG=float(args.eA)
-        EBEAMBBKG=float(args.eB)
 
         if COLTYPEBKG == 'PbPb':
            if ECMSBKG < 0:    # assign 5.02 TeV to Pb-Pb
@@ -833,9 +855,9 @@ if doembedding:
               PROCESSBKG = 'heavy_ion'
               print('o2dpg_sim_workflow: Process type not considered for Pythia8 PbPb')
 
-        # If not set previously, set beam energy B equal to A
-        if EBEAMBBKG < 0 and ECMSBKG < 0:
-           EBEAMBBKG=EBEAMABKG
+        # If only one beam energy is set, use it for both beams
+        if ECMSBKG < 0 and (EBEAMABKG < 0) != (EBEAMBBKG < 0):
+           EBEAMABKG=EBEAMBBKG=max(EBEAMABKG, EBEAMBBKG)
            print('o2dpg_sim_workflow: Set beam energy same in A and B beams')
            if PDGABKG != PDGBBKG:
               print('o2dpg_sim_workflow: Careful! Set same energies for different background beams!')
