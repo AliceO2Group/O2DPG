@@ -8,8 +8,8 @@
   "fallSpecterAffinePowerConstantTerm": -3.918165,
   "fallSpecterAffinePowerSlope": -0.002032,
   "bkgAveragePt": 0.764567,
-  "collMultPowerLawAmplitude": 20.66,
-  "collMultPowerLawExponent": -1.26971,
-  "collMultMin": 1681,
-  "collMultMax": 2400
+  "collMultPowerLawAmplitude": 21.8924,
+  "collMultPowerLawExponent": -1.15957,
+  "collMultMin": 2567,
+  "collMultMax": 3688
 }
