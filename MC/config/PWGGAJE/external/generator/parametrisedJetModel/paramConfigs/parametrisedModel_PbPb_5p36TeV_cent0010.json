@@ -10,6 +10,6 @@
   "bkgAveragePt": 0.764567,
   "collMultPowerLawAmplitude": 21.8924,
   "collMultPowerLawExponent": -1.15957,
-  "collMultMin": 2567,
-  "collMultMax": 3688
+  "collMultMin": 2400,
+  "collMultMax": 3400
 }
