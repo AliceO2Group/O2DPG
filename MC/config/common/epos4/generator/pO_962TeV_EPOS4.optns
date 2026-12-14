@@ -7,12 +7,12 @@
 !---------------------------------------
 
 application hadron !hadron-hadron, hadron-nucleus, or nucleus-nucleus
-!The projectile moves in +z, the target in -z. In the 2025 p-O run (LHC25ad) the Oxygen is LHC beam 2
-!and moves towards the A side (+z) at ALICE, the proton is LHC beam 1 and moves towards the C side (-z)
-set laproj 8  !projectile atomic number (Oxygen)
-set maproj 16 !projectile mass number
-set latarg 1  !target atomic number (proton)
-set matarg 1  !target mass number
+!EPOS4 needs the proton as projectile (as a target it is a proton or a neutron at random).
+!The projectile moves in +z here; generateEPOS4(..., rotate=true) turns the event so the proton moves in -z, as in the 2025 p-O run
+set laproj 1  !projectile atomic number
+set maproj 1  !projectile mass number
+set latarg 8  !target atomic number
+set matarg 16 !target mass number
 set ecms 9620 !sqrt(s_NN)
 set istmax 25 !max status considered for storage
 
@@ -32,5 +32,5 @@ set modsho 1             !printout every modsho events
 set centrality 0         !0=min bias
 set ihepmc 2             !HepMC output enabled on stdout
 fillTree4(C1)            !C1 sets impact parameter as centrality variable
-hepmc_rapcms -0.346225   !boost output to real asymmetric p/O beam frame: shifts all rapidities by -0.346225 (O: 3400 GeV per nucleon in +z, p: 6800 GeV in -z)
+hepmc_rapcms 0.346225    !boost output to real asymmetric p/O beam frame (p: 6800 GeV, O: 3400 GeV)
 set nfull 10

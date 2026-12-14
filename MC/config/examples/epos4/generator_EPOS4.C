@@ -27,8 +27,17 @@ class GeneratorEPOS4 : public o2::eventgen::GeneratorHepMC
                     }
                 }
             }
+            // Turn the event by 180 degrees around the x axis: (x, y, z) -> (x, -y, -z)
+            if (mRotate) {
+                for (auto& p : mParticles) {
+                    p.SetMomentum(p.Px(), -p.Py(), -p.Pz(), p.Energy());
+                    p.SetProductionVertex(p.Vx(), -p.Vy(), -p.Vz(), p.T());
+                }
+            }
             return true;
         }
+
+        void setRotate(bool rotate) { mRotate = rotate; }
 
         void setChiFlag(bool &flag) {
             mEnChi = flag;
@@ -39,6 +48,7 @@ class GeneratorEPOS4 : public o2::eventgen::GeneratorHepMC
 
     private:
         bool mEnChi = false; // Switch to enable chi_0c and chi_1c mesons
+        bool mRotate = false; // Turn the event so that the EPOS4 projectile moves in -z
 
 };
 
@@ -50,7 +60,8 @@ class GeneratorEPOS4 : public o2::eventgen::GeneratorHepMC
 // type for the nfull parameter. Might be changed in the future.
 // When running locally, or on the GRID (not in hyperloop), the default parameters provided in the .ini file of the
 // external generation can be overwritten using the confKeyValues option (or similar depending on the tool used).
-FairGenerator* generateEPOS4(const std::string &name, const int& nEvents, bool enableChi = false)
+// rotate = true turns each event by 180 degrees around the x axis, so that the EPOS4 projectile moves in -z.
+FairGenerator* generateEPOS4(const std::string &name, const int& nEvents, bool enableChi = false, bool rotate = false)
 {
     // check if the file exists
     auto filename = gSystem->ExpandPathName(name.c_str());
@@ -77,6 +88,7 @@ FairGenerator* generateEPOS4(const std::string &name, const int& nEvents, bool e
     auto gen = new GeneratorEPOS4();
     // Set the chi flag
     gen->setChiFlag(enableChi);
+    gen->setRotate(rotate);
     auto &param0 = o2::eventgen::GeneratorFileOrCmdParam::Instance();
     auto &param = o2::eventgen::GeneratorHepMCParam::Instance();
     auto &conf = o2::conf::SimConfig::Instance();
