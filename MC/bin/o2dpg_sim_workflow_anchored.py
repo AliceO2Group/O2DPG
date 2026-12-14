@@ -846,6 +846,10 @@ def main():
     # However, the last passed argument wins, so they would be overwritten. If this should not happen, the option
     # needs to be handled as further below:
     energyarg = (" -eCM " + str(eCM)) if Z1 == Z2 else (" -e1 " + str(e1) + " -e2 " + str(e2))
+    # -eA/-eB cannot be combined with -e1/-e2; the beam energies of the run are used instead
+    if Z1 != Z2 and re.search(r'(?<!\S)-e[AB](?:\s+|=)\S+', forwardargs):
+       print(f"WARNING: -eA/-eB are ignored for run {args.run_number} ({ColSystem}); the beam energies of the run are used")
+       forwardargs = re.sub(r'(?<!\S)-e[AB](?:\s+|=)\S+', ' ', forwardargs)
     forwardargs += " -tf " + str(args.tf) + " --sor " + str(effective_run_start) + " --timestamp " + str(timestamp) + " --production-offset " + str(prod_offset) + " -run " + str(args.run_number) + " --run-anchored --first-orbit "       \
                    + str(effective_first_orbit) + " --orbitsPerTF " + str(GLOparams["OrbitsPerTF"]) + str(energyarg)
     # the following options can be overwritten/influenced from the outside
