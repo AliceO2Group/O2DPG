@@ -528,7 +528,7 @@ PTHATMIN=float(args.ptHatMin)
 PTHATMAX=float(args.ptHatMax)
 
 colsys = {'pp':[2212,2212], 'pPb':[2212,1000822080], 'Pbp':[1000822080,2212], 'PbPb':[1000822080,1000822080], 'pO':[2212,1000080160], 'Op':[1000080160,2212], 'HeO':[1000020040,1000080160], 'OHe':[1000080160,1000020040], 'OO':[1000080160,1000080160], 'NeNe':[1000100200,1000100200]}
-def generator_beams(coltype):
+def generator_beams(coltype, check=True):
    """
    Translates the beams from the LHC order to the generator order.
 
@@ -539,6 +539,7 @@ def generator_beams(coltype):
    in -z. Hence generator beam A = LHC beam 2 and generator beam B = LHC beam 1.
 
    Returns (PDG A, PDG B, energy A, energy B); an energy that was not given is negative.
+   check=False is for the embedding background: the energy options were already checked against -col.
    """
    pdg1, pdg2 = colsys[coltype]
    e1, e2, eA, eB = float(args.e1), float(args.e2), float(args.eA), float(args.eB)
@@ -546,11 +547,13 @@ def generator_beams(coltype):
       print('o2dpg_sim_workflow: Error! Give either -e1/-e2 or -eA/-eB, not both')
       exit(1)
    if eA > 0 or eB > 0:
+      # for the same species the direction does not matter
       if pdg1 != pdg2:
-         print('o2dpg_sim_workflow: Error! -eA/-eB do not say which beam moves in which direction and are not '
-               'accepted for %s. Use -e1 (LHC beam 1, first species, -z) and -e2 (LHC beam 2, second species, +z)' % coltype)
-         exit(1)
-      # same species: the direction does not matter
+         if check:
+            print('o2dpg_sim_workflow: Error! -eA/-eB do not say which beam moves in which direction and are not '
+                  'accepted for %s. Use -e1 (LHC beam 1, first species, -z) and -e2 (LHC beam 2, second species, +z)' % coltype)
+            exit(1)
+         print('o2dpg_sim_workflow: Careful! -eA/-eB used as the energies of generator beams A (+z) and B (-z) for %s' % coltype)
       return pdg2, pdg1, eA, eB
    return pdg2, pdg1, e2, e1
 
@@ -839,7 +842,7 @@ if doembedding:
 
         # PDG translation for background
         if COLTYPEBKG in colsys.keys():
-           PDGABKG, PDGBBKG, EBEAMABKG, EBEAMBBKG = generator_beams(COLTYPEBKG)
+           PDGABKG, PDGBBKG, EBEAMABKG, EBEAMBBKG = generator_beams(COLTYPEBKG, check=False)
         else:
            print('o2dpg_sim_workflow: Error! Unknown background collision system %s' % COLTYPEBKG)
            exit(1)
