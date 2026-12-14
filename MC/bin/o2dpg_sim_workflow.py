@@ -553,7 +553,9 @@ def generator_beams(coltype, check=True):
             print('o2dpg_sim_workflow: Error! -eA/-eB do not say which beam moves in which direction and are not '
                   'accepted for %s. Use -e1 (LHC beam 1, first species, -z) and -e2 (LHC beam 2, second species, +z)' % coltype)
             exit(1)
-         print('o2dpg_sim_workflow: Careful! -eA/-eB used as the energies of generator beams A (+z) and B (-z) for %s' % coltype)
+         # -eA belongs to the first species and -eB to the second, as before
+         print('o2dpg_sim_workflow: Careful! -eA/-eB taken as the energies of the first/second species of %s' % coltype)
+         return pdg2, pdg1, eB, eA
       return pdg2, pdg1, eA, eB
    return pdg2, pdg1, e2, e1
 
