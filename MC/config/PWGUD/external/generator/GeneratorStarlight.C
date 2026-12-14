@@ -85,7 +85,8 @@ class GeneratorStarlight_class : public Generator
   float targEnergy = TMath::Sqrt(Double_t(projA)/projZ*targZ/targA)*eCM/2;
   float projGamma  = projEnergy/0.938272;
   float targGamma  = targEnergy/0.938272;
-  float rapMax = 4.1 + 0.5*(TMath::ACosH(projGamma)-TMath::ACosH(targGamma));
+  // STARlight generates |y| < RAP_MAX in the CM frame and boosts it; widen by the boost so the lab covers |y| < 4.1 for either beam order
+  float rapMax = 4.1 + 0.5*TMath::Abs(TMath::ACosH(projGamma)-TMath::ACosH(targGamma));
   float dy = 0.01;
 
   const struct SLConfig {
