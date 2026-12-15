@@ -70,9 +70,12 @@ protected:
         mNumSignals = 0;
         bool genOk = false;
         if (mGeneratedEvents % mInverseTriggerRatio == 0){ // add injected prompt signals to the stack
-            std::cout<<"generating event with injected signals"<<std::endl;
+            // std::cout<<"generating event with injected signals"<<std::endl;
             while (!genOk){ 
                 genOk = GeneratorPythia8::generateEvent();
+                if (mPythia.info.hiInfo->b() < mImpactParameterCut) { // reject events with impact parameter < 2 fm ~10%
+                    genOk = false;
+                }
             }
             double impactParameter = -1.;
             if (mPythia.info.hiInfo) {
@@ -81,7 +84,7 @@ protected:
             } else {
                 std::cout<<"no heavy-ion info available; embedding no signal events"<<std::endl;
             }
-            std::cout<<"MB event impact parameter: "<<impactParameter<<", embedding "<<mNumSignals<<" signal events"<<std::endl;
+            // std::cout<<"MB event impact parameter: "<<impactParameter<<", embedding "<<mNumSignals<<" signal events"<<std::endl;
             notifySubGenerator(mNumSignals > 0 ? 1 : 0);
         } else { // gap event
             while (!genOk) {
@@ -179,6 +182,7 @@ private:
     std::vector<int> mSignalsPDGs;
     double mHadronRapidityMin;
     double mHadronRapidityMax;
+    double mImpactParameterCut = 2.0; // tmp cut to embed signal > 10% centrality
 };
 }
 }
