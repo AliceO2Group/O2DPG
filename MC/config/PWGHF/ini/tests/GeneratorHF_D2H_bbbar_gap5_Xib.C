@@ -6,7 +6,7 @@ int External() {
     std::array<std::array<int, 2>, 12> pdgReplParticles = {std::array{5122, 5132}, std::array{5112, 5132}, std::array{5212, 5132}, std::array{5222, 5132}, std::array{523, 5132}, std::array{513, 5132}, std::array{5122, 5232}, std::array{5112, 5232}, std::array{5212, 5232}, std::array{5222, 5232}, std::array{523, 5232}, std::array{513, 5232}};
     std::array<std::array<int, 2>, 12> pdgReplPartCounters = {std::array{0, 0}, std::array{0, 0}, std::array{0, 0}, std::array{0, 0}, std::array{0, 0}, std::array{0, 0}, std::array{0, 0}, std::array{0, 0}, std::array{0, 0}, std::array{0, 0}, std::array{0, 0}, std::array{0, 0}};
     std::array<float, 12> freqRepl = {0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5};
-    std::map<int, int> sumOrigReplacedParticles = {{4112, 0}, {4212, 0}, {4222, 0}, {4122, 0}, {423, 0}};
+    std::map<int, int> sumOrigReplacedParticles = {{5122, 0}, {5112, 0}, {5212, 0}, {5222, 0}, {523, 0}, {513, 0}};
 
     std::array<int, 6> checkPdgHadron{4232, 4314, 4132, 4324, 5132, 5232};
     std::map<int, std::vector<std::vector<int>>> checkHadronDecays{ // sorted pdg of daughters
