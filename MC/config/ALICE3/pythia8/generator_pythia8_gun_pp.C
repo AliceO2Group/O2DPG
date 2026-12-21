@@ -54,7 +54,7 @@ public:
     if( input_pdg==0 ) m = 1.0;
     
     //fSpectra = new TF1("fPtDist",myLevyPt,0.0,10,3);
-    fSpectra = new TF1("fSpectra",this ,&GeneratorPythia8Gunpp::myLevyPt, 0.0,20,4, "GeneratorPythia8Gunpp","myLevyPt");
+    fSpectra = new TF1("fSpectra",this ,&GeneratorPythia8Gunpp::myLevyPt, 0.0,20,4);
     fSpectra ->SetNpx( 1000 );
     
     fSpectra->SetParameter(3, m);
