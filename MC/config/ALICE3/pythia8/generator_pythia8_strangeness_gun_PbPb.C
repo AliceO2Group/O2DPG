@@ -131,21 +131,21 @@ public:
     
     if(TMath::Abs(mass-1.32171)<0.002){
       if (!fIntegrandXi)
-        fIntegrandXi = new TF1("fIntegrandXi", this, &GeneratorPythia8Gun::STAR_BlastWave_Integrand_Improved, 0., 1., 5, "GeneratorPythia8Gun", "STAR_BlastWave_Integrand_Improved");
+        fIntegrandXi = new TF1("fIntegrandXi", this, &GeneratorPythia8Gun::STAR_BlastWave_Integrand_Improved, 0., 1., 5);
       fIntegrandXi->SetParameters(mt, pt, beta_max, temp, n);
       
       integral = fIntegrandXi->Integral(0., 1.);
     }
     if(TMath::Abs(mass-1.67245)<0.002){
       if (!fIntegrandOm)
-        fIntegrandOm = new TF1("fIntegrandOm", this, &GeneratorPythia8Gun::STAR_BlastWave_Integrand_Improved, 0., 1., 5, "GeneratorPythia8Gun", "STAR_BlastWave_Integrand_Improved");
+        fIntegrandOm = new TF1("fIntegrandOm", this, &GeneratorPythia8Gun::STAR_BlastWave_Integrand_Improved, 0., 1., 5);
       fIntegrandOm->SetParameters(mt, pt, beta_max, temp, n);
       
       integral = fIntegrandOm->Integral(0., 1.);
     }
     if(TMath::Abs(mass-1.67245)>0.002&&TMath::Abs(mass-1.32171)>0.002){
       if (!fIntegrand)
-        fIntegrand = new TF1("fIntegrand", this, &GeneratorPythia8Gun::STAR_BlastWave_Integrand_Improved, 0., 1., 5, "GeneratorPythia8Gun", "STAR_BlastWave_Integrand_Improved");
+        fIntegrand = new TF1("fIntegrand", this, &GeneratorPythia8Gun::STAR_BlastWave_Integrand_Improved, 0., 1., 5);
       fIntegrand->SetParameters(mt, pt, beta_max, temp, n);
       
       integral = fIntegrand->Integral(0., 1.);
@@ -188,7 +188,7 @@ public:
   TF1 *STAR_BlastWave(const Char_t *name, Double_t mass,Float_t upperlim, Double_t beta_max = 0.9, Double_t temp = 0.1, Double_t n = 1., Double_t norm = 1.e6) {
     
       //new TF1("fSpectra",this ,&GeneratorPythia8GunPbPb::myLevyPt, 0.0,20,3, "GeneratorPythia8GunPbPb","myLevyPt");
-      TF1 *fBlastWave = new TF1(name, this, &GeneratorPythia8Gun::STAR_BlastWave_Func, 0., upperlim, 5, "GeneratorPythia8Gun", "STAR_BlastWave_Func");
+      TF1 *fBlastWave = new TF1(name, this, &GeneratorPythia8Gun::STAR_BlastWave_Func, 0., upperlim, 5);
       fBlastWave->SetParameters(mass, beta_max, temp, n, norm);
       fBlastWave->SetParNames("mass", "beta_max", "T", "n", "norm");
       fBlastWave->FixParameter(0, mass);
