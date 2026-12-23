@@ -36,6 +36,57 @@ def _setup_logger(name: str, logfile: str, level: int = logging.INFO) -> logging
     return logger
 
 
+CPU_FLAGS = ("avx2", "avx512f", "sve", "sve2")  # vector extensions, x86 and aarch64
+# aarch64 identifies its cores by these instead of a model name, family and model number
+ARM_ID = {"CPU implementer": "implementer", "CPU variant": "variant", "CPU part": "part",
+          "CPU revision": "revision"}
+
+
+def cpuinfo(path: str = "/proc/cpuinfo") -> dict:
+    """The processor model, family, model number (or the aarch64 core ids), a few flags and
+    the number of logical processors listed in /proc/cpuinfo."""
+    count, first = 0, {}
+    try:
+        with open(path) as f:
+            for line in f:
+                key, _, value = (x.strip() for x in line.partition(":"))
+                if key == "processor":
+                    count += 1
+                elif key not in first:
+                    first[key] = value
+    except OSError:
+        return {}
+    flags = set((first.get("flags") or first.get("Features") or "").split())
+    out = {"model": first.get("model name"), "family": first.get("cpu family"),
+           "model_number": first.get("model"),
+           "flags": [f for f in CPU_FLAGS if f in flags], "processors": count}
+    out.update({ARM_ID[k]: v for k, v in first.items() if k in ARM_ID})
+    return out
+
+
+def cgroup_limits(proc: str = "/proc/self/cgroup", root: str = "/sys/fs/cgroup") -> dict:
+    """cpu.max and memory.max of this process's cgroup (v2), as the kernel writes them."""
+    out = {}
+    try:
+        with open(proc) as f:
+            path = next(line.split("::", 1)[1].strip() for line in f if line.startswith("0::"))
+    except (OSError, StopIteration):
+        return out
+    for name in ("cpu.max", "memory.max"):
+        try:
+            with open(os.path.join(root, path.lstrip("/"), name)) as f:
+                out[name] = f.read().strip()
+        except OSError:
+            pass
+    return out
+
+
+def host_info() -> dict:
+    """Where the runner runs: the processor, the CPUs and limits it sees, and the kernel."""
+    return {"cpuinfo": cpuinfo(), "cpu_count": os.cpu_count(), "cgroup": cgroup_limits(),
+            "kernel": os.uname().release}
+
+
 def build_parser() -> argparse.ArgumentParser:
     max_system_mem = psutil.virtual_memory().total
     default_mem = 0.9 * max_system_mem / 1024.0 / 1024.0
@@ -60,6 +111,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--dynamic-resources", dest="dynamic_resources", action="store_true")
     p.add_argument("--optimistic-resources", dest="optimistic_resources", action="store_true")
     p.add_argument("--n-backfill", dest="n_backfill", type=int, default=1)
+    p.add_argument("--backfill-mem-factor", dest="backfill_mem_factor", type=float, default=1.0,
+                   help="memory over-commit allowed for backfill tasks, as a factor of --mem-limit")
     p.add_argument("--mem-limit", type=float, default=default_mem, help="in MB")
     p.add_argument("--cpu-limit", type=float, default=8)
 
@@ -135,6 +188,7 @@ def _args_to_config(ns: argparse.Namespace) -> RunnerConfig:
         mem_limit=ns.mem_limit,
         cpu_limit=ns.cpu_limit,
         n_backfill=ns.n_backfill,
+        backfill_mem_factor=ns.backfill_mem_factor,
         update_resources=ns.update_resources,
         dynamic_resources=ns.dynamic_resources,
         optimistic_resources=ns.optimistic_resources,
@@ -399,6 +453,7 @@ def main(argv=None) -> int:
         "in_systemd_slice": cfg.in_systemd_slice,
         "monitor_interval_cpu": cfg.monitor_interval_cpu,
         "filegraph_backends": cfg.filegraph_backends,
+        "host": host_info(),
     })
     metric_logger.info(meta)
 

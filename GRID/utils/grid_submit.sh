@@ -25,7 +25,7 @@ function per() { printf "\033[31m$1\033[m\n" >&2; }
 function pok() { printf "\033[32m$1\033[m\n" >&2; }
 function banner() { echo ; echo ==================== $1 ==================== ; }
 
-function Usage() { echo "$0 --script scriptname | -c WORKDIR_RELATIVE_TO_TOP [ --jobname JOBNAME ] [ --topworkdir WORKDIR (ON TOP OF HOME) ] "; }
+function Usage() { echo "$0 --script scriptname | -c WORKDIR_RELATIVE_TO_TOP [ --jobname JOBNAME ] [ --topworkdir WORKDIR (ON TOP OF HOME) ] [ --price PRICE (JDL Price, i.e. job priority; overrides #JDL_PRICE) ] "; }
 
 notify_mattermost() {
   set +x
@@ -219,6 +219,8 @@ while [ $# -gt 0 ] ; do
         --wait-any) WAITFORALIENANY=ON; WAITFORALIEN=ON; shift 1 ;; #wait for any good==done alien jobs to return
         --outputspec) OUTPUTSPEC=$2; shift 2 ;; #provide comma separate list of JDL file specs to be put as part of JDL Output field (example '"*.log@disk=1","*.root@disk=2"')
         --split-on-collection) DATACOLLECTION=$2; shift 2 ;; # this will split the jobs on InputDataCollection and "file" mode
+        --price) PRICESPEC=$2; shift 2 ;; # JDL Price (job priority; higher starts sooner). Overrides a #JDL_PRICE= preamble. Not set means the AliEn default.
+        --inputfile) INPUTFILES+=("$2"); shift 2 ;; # extra file to pre-stage via JDL InputFile (repeatable). Accepts a bare LFN or "LF:<lfn>". Staged by AliEn before the job starts, so it is NOT charged to job CPU/walltime (unlike an in-job 'alien.py cp').
         -h) Usage ; exit ;;
         --help) Usage ; exit ;;
         --fetch-output) FETCHOUTPUT=ON; shift 1 ;; # if to fetch all JOB output locally (to make this job as if it ran locally); only works when we block until all JOBS EXIT
@@ -324,6 +326,16 @@ if [[ "${IS_ALIEN_JOB_SUBMITTER}" ]]; then
   [[ ! ${IMAGESPEC} ]] && IMAGESPEC=$(grep "^#JDL_IMAGE=" ${SCRIPT} | sed 's/#JDL_IMAGE=//')
   echo "Found Container Image to be ${IMAGESPEC}"
 
+  # -) Price (job priority)
+  [[ ! ${PRICESPEC} ]] && PRICESPEC=$(grep "^#JDL_PRICE=" ${SCRIPT} | sed 's/#JDL_PRICE=//')
+  if [ "${PRICESPEC}" ]; then
+    if [[ ! ${PRICESPEC} =~ ^[0-9]+([.][0-9]+)?$ ]] || ! awk -v p="${PRICESPEC}" 'BEGIN { exit !(p > 0) }'; then
+      per "JDL Price must be a positive number (got '${PRICESPEC}')"
+      exit 1
+    fi
+    echo "Found Price to be ${PRICESPEC}"
+  fi
+
   # -) Requirements-Spec
   REQUIRESPEC=$(grep "^#JDL_REQUIRE=" ${SCRIPT} | sed 's/#JDL_REQUIRE=//')
   if [ ! "${REQUIRESPEC}" ]; then
@@ -366,12 +378,20 @@ if [[ "${IS_ALIEN_JOB_SUBMITTER}" ]]; then
   if [ "${DATACOLLECTION}" ]; then
     SPLITMODE="file"
   fi
+
+  # Assemble the JDL InputFile list: always the job script, plus any extra files
+  # requested via --inputfile (each pre-staged by AliEn before the job starts).
+  INPUTFILE_ENTRIES="${QUOT}LF:${MY_JOBWORKDIR}/alien_jobscript.sh${QUOT}"
+  for _extra in "${INPUTFILES[@]}"; do
+    [[ "${_extra}" == LF:* ]] || _extra="LF:${_extra}"
+    INPUTFILE_ENTRIES="${INPUTFILE_ENTRIES}, ${QUOT}${_extra}${QUOT}"
+  done
   # ---- Generate JDL ----------------
   # TODO: Make this configurable or read from a preamble section in the jobfile
   cat > "${MY_JOBNAMEDATE}.jdl" <<EOF
 Executable = "${MY_BINDIR}/${MY_JOBNAMEDATE}.sh";
 Arguments = "${CONTINUE_WORKDIR:+"-c ${CONTINUE_WORKDIR}"} --local ${O2TAG:+--o2tag ${O2TAG}} --ttl ${JOBTTL} --label ${JOBLABEL:-label} --prodsplit ${PRODSPLIT} ${MATTERMOSTHOOK:+--mattermost ${MATTERMOSTHOOK}} ${CONTROLSERVER:+--controlserver ${CONTROLSERVER}}";
-InputFile = "LF:${MY_JOBWORKDIR}/alien_jobscript.sh";
+InputFile = { ${INPUTFILE_ENTRIES} };
 ${DATACOLLECTION:+InputDataList = ${QUOT}input.list${QUOT};}
 ${DATACOLLECTION:+InputDataListFormat = ${QUOT}txt-list${QUOT};}
 ${DATACOLLECTION:+InputDataCollection = ${QUOT}LF:${MY_JOBWORKDIR}/collection.xml,nodownload${QUOT};}
@@ -388,6 +408,7 @@ EOF
   [ $ERROROUTPUTSPEC ] && echo "OutputErrorE = {"${ERROROUTPUTSPEC}"};" >> "${MY_JOBNAMEDATE}.jdl"   # add error output files
   [ $IMAGESPEC ] && echo "DebugTag = {\"${IMAGESPEC}\"};" >> "${MY_JOBNAMEDATE}.jdl"   # use special singularity image to run job
   # echo "Requirements = {"${REQUIREMENTSSPEC}"} >> "${MY_JOBNAMEDATE}.jdl"
+  [ "$PRICESPEC" ] && echo "Price = ${PRICESPEC};" >> "${MY_JOBNAMEDATE}.jdl"   # job priority (AliEn default when absent)
   [ "$REQUIRESPEC" ] && echo "Requirements = ${REQUIRESPEC}" >> "${MY_JOBNAMEDATE}.jdl"
 
 # "output_arch.zip:output/*@disk=2",
@@ -445,6 +466,13 @@ EOF
   fi
 
 
+  # true while a subjob is not final; ERROR_A (resubmitted) and a failed query count as active
+  subjobs_active() {
+    jq -e '(.results | length) == 0 or (.results | any(.status | IN("INSERTING", "SPLITTING", "WAITING", "ASSIGNED", "STARTED", "RUNNING", "SAVING", "SAVED", "ERROR_A")))' \
+      <<<"$1" >/dev/null
+    [ $? -ne 1 ]
+  }
+
   # wait here until all ALIEN jobs have returned
   spin[3]="-"
   spin[2]="/"
@@ -479,11 +507,15 @@ EOF
       else
         # check if there are still jobs running/waiting; if not also finish
         # this could happen when all jobs are zombies (in which case we also finish)
-        if ! jq -e '.results | any(.status == "WAITING" or .status == "RUNNING" or .status == "SAVING" or .status == "INSERTING")' \
-            <<<"${DETAILED_STATUS_JSON}" >/dev/null; then
+        if ! subjobs_active "${DETAILED_STATUS_JSON}"; then
               JOBSTATUS="D"  # some job finished successfully
               echo "No remaining good job"
         fi
+      fi
+    elif [ "${JOBSTATUS}" == "D" ]; then
+      # the masterjob can briefly show DONE while an ERROR_A subjob is resubmitted
+      if subjobs_active "$(ALIENPY_JSON=true alien.py ps -a -m "${MY_JOBID}")"; then
+        JOBSTATUS="S"
       fi
     fi
 

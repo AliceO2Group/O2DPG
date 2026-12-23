@@ -1,0 +1,11 @@
+# CCDB paths that the CCDB prefetch (MC/bin/o2dpg_ccdb_prefetch.py) may fetch with pin "none", that is with
+# the MC snapshot time of the production instead of the anchor pass's not-after time.
+# One glob per line, with a comment saying why. Any other entry with pin "none" is fetched with "anchor".
+#
+# The list starts empty. Candidates from the pin policy, to be decided one by one:
+#   */MisCalib/*                           miscalibration for MC
+#   */MisAlign*                            misalignment for MC
+#   TPC/Calib/CorrectionMapMC*             MC distortion maps
+#   TPC/Calib/CorrectionMapDerivativeMC*   MC distortion maps
+#   TPC/Calib/TimeGainMC                   MC variant of the TPC gain
+# The TPC loopers models need no line: the workflow adds them itself.

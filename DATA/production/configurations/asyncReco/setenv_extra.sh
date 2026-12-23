@@ -79,6 +79,16 @@ else
   fi
 fi
 
+if [[ -n $ALIEN_JDL_WORKFLOWDETECTORSRECO ]]; then
+  echo "WORKFLOW_DETECTORS_RECO taken fron JDL, ALIEN_JDL_WORKFLOWDETECTORSRECO = $ALIEN_JDL_WORKFLOWDETECTORSRECO"
+  export WORKFLOW_DETECTORS_RECO="$ALIEN_JDL_WORKFLOWDETECTORSRECO"
+fi
+
+if [[ -n $ALIEN_JDL_WORKFLOWDETECTORSMATCHING ]]; then
+  echo "WORKFLOW_DETECTORS_MATCHING taken fron JDL, ALIEN_JDL_WORKFLOWDETECTORSMATCHING = $ALIEN_JDL_WORKFLOWDETECTORSMATCHING"
+  export WORKFLOW_DETECTORS_MATCHING="$ALIEN_JDL_WORKFLOWDETECTORSMATCHING"
+fi
+
 echo "Final settings for detectors to be processed:"
 echo "WORKFLOW_DETECTORS = $WORKFLOW_DETECTORS"
 echo "WORKFLOW_DETECTORS_EXCLUDE = $WORKFLOW_DETECTORS_EXCLUDE"
@@ -426,6 +436,7 @@ elif [[ $ALIGNLEVEL == 1 ]]; then
   if [[ $ALIEN_JDL_LPMANCHORYEAR == "2022" ]]; then
     INST_IR_FOR_TPC=${ALIEN_JDL_INSTIRFORTPC-CTPCCDB} # by default override inst.IR by the mean IR from CCDB and use it for scaling
   fi
+
   if [[ $PERIOD == "LHC22s" ]]; then
     TPC_SCALING_SOURCE=${ALIEN_JDL_TPCSCALINGSOURCE-NO_SCALING}  # in this way, only TPC/Calib/CorrectionMaps is applied, and we know that for 22s it is the same as TPC/Calib/CorrectionMapsRef;
   elif [[ $PERIOD == @(LHC22c|LHC22d|LHC22e|JUN|LHC22f) ]]; then
@@ -572,6 +583,10 @@ elif [[ $BEAMTYPE == "pp" || $LIGHTNUCLEI == "1" ]]; then
 fi
 export CONFIG_EXTRA_PROCESS_o2_its_reco_workflow+=";$MAXBCDIFFTOMASKBIAS_ITS;$MAXBCDIFFTOSQUASHBIAS_ITS;$EXTRA_ITSRECO_CONFIG;"
 
+if [[ -n $ALIEN_JDL_ITSRECOARGS ]] ; then
+  export ARGS_EXTRA_PROCESS_o2_its_reco_workflow+="$ALIEN_JDL_ITSRECOARGS"
+fi
+
 # in the ALIGNLEVEL there was inconsistency between the internal errors of sync_misaligned and ITSEXTRAERR
 if [[ $ALIGNLEVEL != 0 ]]; then
  export CONFIG_EXTRA_PROCESS_o2_its_reco_workflow+=";$ITSEXTRAERR;"
@@ -627,7 +642,6 @@ fi
 export CONFIG_EXTRA_PROCESS_o2_primary_vertexing_workflow+=";$PVERTEXER;$VDRIFTPARAMOPTION;"
 
 export CONFIG_EXTRA_PROCESS_o2_tpcits_match_workflow+=";$ITSEXTRAERR;$ITSTPCMATCH;$TRACKTUNETPC;$VDRIFTPARAMOPTION;"
-[[ ! -z "${TPCITSTIMEBIAS}" ]] && export CONFIG_EXTRA_PROCESS_o2_tpcits_match_workflow+=";tpcitsMatch.globalTimeBiasMUS=$TPCITSTIMEBIAS;"
 [[ ! -z "${TPCITSTIMEERR}" ]] && export CONFIG_EXTRA_PROCESS_o2_tpcits_match_workflow+=";tpcitsMatch.globalTimeExtraErrorMUS=$TPCITSTIMEERR;"
 
 # enabling AfterBurner
@@ -645,13 +659,19 @@ fi
 # ad-hoc settings for TRD matching
 export CONFIG_EXTRA_PROCESS_o2_trd_global_tracking+=";$ITSEXTRAERR;$TRACKTUNETPC;$VDRIFTPARAMOPTION;GPU_rec_trd.minTrackPt=0.3;"
 
-# Pb26 reconstruction uses improved alignment with shifted ITS (mean vertex)
-if [[ $RUNNUMBER -ge 572013 ]] ; then
+# 2025/2026 are covered by better ITS alignment and it requires mean vertex. Also the TRD errors are improved
+case "$PERIOD:$ANCHORED_PASS_NUMBER" in
+  "LHC26ak:1" |                                                         \
+  "LHC26ah:2" | "LHC26aj:2" |                                           \
+  "LHC25an:2" | "LHC25ap:2" | "LHC25aq:2" | "LHC25ar:2" | "LHC25as:2" | \
+  "LHC25ao:3" |                                                         \
+  "LHC25aj:3" | "LHC25ak:3" | "LHC25al:3" |                             \
+  "LHC25ad:3" | "LHC25ae:3" | "LHC25af:3" )
   export CONFIG_EXTRA_PROCESS_o2_trd_global_tracking+=";GPU_rec_trd.trkltResRPhiIdeal=0.2;GPU_rec_trd.trkltResVsTanPhiMisalign=1.;"
   if [[ -z $ALIEN_JDL_MVBIAS ]]; then
      export O2_DPL_MVBIAS=";mvbias.xyz[0]=0.0332;mvbias.xyz[1]=-0.1825;mvbias.xyz[2]=-0.2846;mvbias.slopeX=-4.27e-05;mvbias.slopeY=-6.96e-05;";
   fi
-fi
+esac
 
 # ad-hoc settings for FT0
 export ARGS_EXTRA_PROCESS_o2_ft0_reco_workflow+=" --ft0-reconstructor"
@@ -734,6 +754,10 @@ if [[ $ADD_CALIB == "1" ]]; then
     export CONFIG_EXTRA_PROCESS_o2_tpc_scdcalib_interpolation_workflow+=";scdcalib.maxTracksPerCalibSlot=$ALIEN_JDL_TPCRESIDUALMAXTRACKSPERSLOT;scdcalib.additionalTracksMap=$ALIEN_JDL_TPCRESIDUALADDTRACKSMAP;scdcalib.minPtNoOuterPoint=0.2;scdcalib.maxQ2Pt=5;scdcalib.minITSNClsNoOuterPoint=6;scdcalib.minITSNCls=4;scdcalib.minTPCNClsNoOuterPoint=50;scdcalib.minTOFTRDPVContributors=2;"
     CONFIG_EXTRA_PROCESS_o2_tpc_scdcalib_interpolation_workflow+=$([[ "$ALIEN_JDL_TPCRESIDUAL_WRITEUNFILTERED" == "1" ]] && printf "scdcalib.writeUnfiltered=true;" || printf "scdcalib.writeUnfiltered=false;")
     CONFIG_EXTRA_PROCESS_o2_tpc_scdcalib_interpolation_workflow+=$([[ "$ALIEN_JDL_TPCRESIDUAL_KEEPREJECTEDRES" == "1" ]] && printf "scdcalib.keepRejectedResiduals=true;" || printf "scdcalib.keepRejectedResiduals=false;")
+    # additional scdcalib keys from the JDL, appended last so that they override the defaults above
+    if [[ -n "$ALIEN_JDL_TPCRESIDUAL_EXTRACONFIG" ]]; then
+      CONFIG_EXTRA_PROCESS_o2_tpc_scdcalib_interpolation_workflow+=";$ALIEN_JDL_TPCRESIDUAL_EXTRACONFIG;"
+    fi
 
     export ARGS_EXTRA_PROCESS_o2_tpc_scdcalib_interpolation_workflow+=" --tracking-sources-map-extraction $ALIEN_JDL_TPCRESIDUALTRKSOURCESMAPEXTRACTION"
     if [[ ! $DO_TPC_RESIDUAL_EXTRACTION =~ "NOEXTCLROAD" ]]; then
@@ -825,7 +849,7 @@ if [[ $ADD_CALIB == "1" ]]; then
   if [[ $ALIEN_JDL_DOTPCTIMEGAINCALIB == 1 ]]; then
     echo "Enabling TPC time gain calibration"
     export CALIB_TPC_TIMEGAIN=1
-    export ARGS_EXTRA_PROCESS_o2_tpc_calibrator_dedx+=" --dump-histograms 1 --min-entries 1" # write full calibration objects for time gain without rejecting low statistics timeslots
+    export ARGS_EXTRA_PROCESS_o2_tpc_calibrator_dedx+=" --dump-histograms 1 --min-entries 0" # write full calibration objects for time gain without rejecting low statistics timeslots
     export ARGS_EXTRA_PROCESS_o2_tpc_miptrack_filter+=" --use-global-tracks"
     export SCALEEVENTS_TPC_TIMEGAIN=${SCALEEVENTS_TPC_TIMEGAIN:-1} # use all TFs
     export SCALETRACKS_TPC_TIMEGAIN=${SCALETRACKS_TPC_TIMEGAIN:--1} # use all tracks

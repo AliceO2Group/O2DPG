@@ -23,7 +23,7 @@ if o2dpg_root is None:
   raise EnvironmentError("O2DPG_ROOT is not set in the environment.")
 mc_prodinfo_path = os.path.abspath(os.path.join(o2dpg_root, "MC", "prodinfo"))
 sys.path.append(mc_prodinfo_path)
-from mcprodinfo_ccdb_upload import MCProdInfo, publish_MCProdInfo
+from mcprodinfo_ccdb_upload import MCProdInfo, publish_MCProdInfo, production_output_dir, publishing_disabled
 import dataclasses
 
 # Creates a time anchored MC workflow; positioned within a given run-number (as function of production size etc)
@@ -341,6 +341,16 @@ def shift_anchor_past_ITS_rampup(run_start, first_orbit, orbitsPerTF, ITS_rampup
     rampupOrbits = -(-milliseconds_to_orbits(math.ceil(ITS_rampup)) // orbitsPerTF) * orbitsPerTF
     return run_start + int(rampupOrbits * LHCOrbitMUS / 1000.), first_orbit + rampupOrbits
 
+def anchor_origin(run_start, first_orbit, orbitsPerTF, ITS_rampup, explicit_timeframe):
+    """
+    Returns the (start of run in ms, first orbit) from which timeframes are counted.
+    An explicit timeframe ID (MC-DATA embedding) names a timeframe of the data, counted
+    from the run's first orbit, so it is not moved past the ITS ramp-up.
+    """
+    if explicit_timeframe:
+        return run_start, first_orbit
+    return shift_anchor_past_ITS_rampup(run_start, first_orbit, orbitsPerTF, ITS_rampup)
+
 def retrieve_MinBias_CTPScaler_Rate(raw_rate_at, finaltime, trig_eff_arg, NBunches, ColSystem, eCM, run_number = -1):
     """
     Turns the raw CTP counting rate at finaltime (in milliseconds) into the interaction rate for
@@ -427,6 +437,55 @@ def retrieve_MinBias_CTPScaler_Rate(raw_rate_at, finaltime, trig_eff_arg, NBunch
     finalRate = coll_bunches * mu * 11245
     return finalRate, raw_rate
 
+def retrieve_field(ccdbreader, timestamp):
+    """
+    The L3 and dipole currents (A) and the nominal L3 field (kG) at a timestamp, or None.
+    """
+    _, field = ccdbreader.fetch("GLO/Config/GRPMagField", "o2::parameters::GRPMagField", timestamp = timestamp)
+    if field is None:
+       return None
+    return {"l3_current_A": float(field.getL3Current()), "dipole_current_A": float(field.getDipoleCurrent()),
+            "nominal_l3_kG": int(field.getNominalL3Field())}
+
+def default_rate_times(start, end, n = 10):
+    """
+    n timestamps (ms) evenly over [start, end]: the middle of each of n equal intervals.
+    """
+    return [int(start + (i + 0.5) * (end - start) / n) for i in range(n)]
+
+def rate_series(timestamps, rate_at):
+    """
+    The interaction rate at each timestamp (ms): raw CTP rate and the corrected rate.
+    rate_at(ts) returns (corrected, raw) as retrieve_MinBias_CTPScaler_Rate does.
+    """
+    out = []
+    for ts in timestamps:
+       rate, raw = rate_at(ts)
+       out.append({"timestamp": int(ts), "raw_hz": raw, "rate_hz": rate})
+    return out
+
+def anchoring_record(run_number, run_start, run_end, effective_run_start, collisions_end, GLOparams,
+                     effective_first_orbit, col_system, eCM, e1, e2, n_bunches, field, rates):
+    """
+    What the anchoring of a run determined, as written by --anchoring-only.
+    """
+    detectors = str(GLOparams["detList"])
+    return {"version": 1,
+            "run": run_number,
+            "sor": int(run_start), "eor": int(run_end),
+            "effective_sor": int(effective_run_start), "collisions_end": int(collisions_end),
+            "collision_system": col_system, "eCM": eCM, "e1": e1, "e2": e2,
+            "detectors": [d for d in re.split(r"[,\s]+", detectors) if d],
+            "detectors_overwritten": bool(os.getenv("ALIEN_JDL_WORKFLOWDETECTORS")),
+            "orbits_per_tf": int(GLOparams["OrbitsPerTF"]),
+            "first_orbit": int(GLOparams["FirstOrbit"]), "last_orbit": int(GLOparams["LastOrbit"]),
+            "effective_first_orbit": int(effective_first_orbit),
+            "colliding_bunches": int(n_bunches),
+            "field": field,
+            "interaction_rate": rates,
+            "o2dpg_version": os.getenv("O2DPG_RELEASE") or os.getenv("O2DPG_VERSION"),
+            "o2dpg_root": os.getenv("O2DPG_ROOT")}
+
 def determine_timestamp(sor, eor, splitinfo, cycle, ntf, HBF_per_timeframe = 256):
     """
     Determines the timestamp and production offset variable based
@@ -506,8 +565,25 @@ def determine_timestamp_from_timeframeID(sor, eor, timeframeID, HBF_per_timefram
     # this is a closure test. If we had perfect floating point precision everywhere, it wouldn't fail.
     # But since we don't have that and there are some int casts as well, better check again.
     assert (timestamp_of_production >= sor)
-    assert (timestamp_of_production <= eor)
+    # no upper bound: a timeframe taken from data may start after the end of run recorded in CCDB
     return int(timestamp_of_production)
+
+def conditions_timestamp(timestamp, eor):
+    """
+    The timestamp for condition lookups of a timeframe taken from data. A timeframe starting after
+    the recorded end of run keeps its position in the run, but its conditions are read just before
+    the end of run, where the run's objects are still valid.
+    """
+    return min(timestamp, eor - 1)
+
+def rate_lookup_time(timestamp, run_start, collisions_end, explicit_timeframe):
+    """
+    The time at which to read the CTP interaction rate. For a timeframe taken from data, which
+    may lie past the last CTP scaler record, this is clamped to just before the collisions end.
+    """
+    if explicit_timeframe:
+        return max(run_start, min(timestamp, collisions_end - 1000))
+    return timestamp
 
 def exclude_timestamp(ts, orbit, run, filename, global_run_params):
     """
@@ -596,6 +672,10 @@ def main():
     parser.add_argument("--orbitsPerTF", type=str, help="Force a certain orbits-per-timeframe number; Automatically taken from CCDB if not given.", default="")
     parser.add_argument('--publish-mcprodinfo', action='store_true', default=False, help="Publish MCProdInfo metadata to CCDB")
     parser.add_argument('--timeframeID', type=int, help="If given, anchor to this specific timeframe id within a run. Takes precendence over determination based on (split-id, prod-split, cycle)", default=-1)
+    parser.add_argument('--anchoring-only', dest="anchoring_only", type=str, default="", metavar="FILE",
+                        help="Write what the anchoring determined for the run to this JSON file and exit before making the workflow")
+    parser.add_argument('--rate-at', dest="rate_at", type=str, default="",
+                        help="With --anchoring-only: comma-separated timestamps (ms) at which to give the interaction rate; default 10 points evenly over the run")
     parser.add_argument('forward', nargs=argparse.REMAINDER) # forward args passed to actual workflow creation
     args = parser.parse_args()
     print (args)
@@ -614,7 +694,7 @@ def main():
     # Adjust the anchoring point using the ITS ramp-up period
     ITS_rampup = retrieve_ITS_RampDuration(ccdbreader, run_start)
     print(f"ITS ramp-up time: {ITS_rampup} ms")
-    effective_run_start, effective_first_orbit = shift_anchor_past_ITS_rampup(run_start, GLOparams["FirstOrbit"], GLOparams["OrbitsPerTF"], ITS_rampup)
+    effective_run_start, effective_first_orbit = anchor_origin(run_start, GLOparams["FirstOrbit"], GLOparams["OrbitsPerTF"], ITS_rampup, args.timeframeID != -1)
     mid_run_timestamp = (effective_run_start + run_end) // 2
 
     # --------
@@ -630,18 +710,24 @@ def main():
 
     # determine some fundamental physics quantities
     eCM = grplhcif.getSqrtS()
-    eA = grplhcif.getBeamEnergyPerNucleonInGeV(o2.constants.lhc.BeamDirection.BeamC)
-    eB = grplhcif.getBeamEnergyPerNucleonInGeV(o2.constants.lhc.BeamDirection.BeamA)
-    A1 = grplhcif.getAtomicNumberB1()
-    A2 = grplhcif.getAtomicNumberB2()
+    # The beams are kept in the LHC order of GRPLHCIF: beam 1 circulates clockwise and moves towards
+    # the C side (-z) at ALICE, beam 2 circulates anticlockwise and moves towards the A side (+z).
+    # GRPLHCIF holds beam 1 in its BeamC slot and beam 2 in its BeamA slot.
+    # The collision system is named (beam 1)(beam 2) and the energies are passed as -e1/-e2;
+    # o2dpg_sim_workflow.py translates this order to the one of the generator.
+    e1 = grplhcif.getBeamEnergyPerNucleonInGeV(o2.constants.lhc.BeamDirection.BeamC)
+    e2 = grplhcif.getBeamEnergyPerNucleonInGeV(o2.constants.lhc.BeamDirection.BeamA)
+    Z1 = grplhcif.getAtomicNumberB1()
+    Z2 = grplhcif.getAtomicNumberB2()
 
     # determine collision system and energy
     print ("Determined eCM ", eCM)
-    print ("Determined eA ", eA)
-    print ("Determined eB ", eB)
-    print ("Determined atomic number A1 ", A1)
-    print ("Determined atomic number A2 ", A2)
+    print ("Determined e1 (energy per nucleon of LHC beam 1, moving in -z) ", e1)
+    print ("Determined e2 (energy per nucleon of LHC beam 2, moving in +z) ", e2)
+    print ("Determined atomic number Z1 of LHC beam 1 ", Z1)
+    print ("Determined atomic number Z2 of LHC beam 2 ", Z2)
     ColSystem = ""
+    # name: (Z of LHC beam 1, Z of LHC beam 2)
     col_systems = {
         "pp": (1, 1),
         "pO": (1, 8),
@@ -651,12 +737,12 @@ def main():
         "PbPb": (82, 82)
     }
     # check if we have a known collision system
-    for system, (a1, a2) in col_systems.items():
-        if A1 == a1 and A2 == a2:
+    for system, (z1, z2) in col_systems.items():
+        if Z1 == z1 and Z2 == z2:
             ColSystem = system
             break
     if ColSystem == "":
-        print(f"ERROR: Unknown collision system for A1={A1}, A2={A2}. Check the GRPLHCIF object.")
+        print(f"ERROR: Unknown collision system for Z1={Z1}, Z2={Z2}. Check the GRPLHCIF object.")
         exit(1)
 
     print ("Collision system ", ColSystem)
@@ -680,14 +766,31 @@ def main():
        if determined_orbits != -1:
          print("Adjusting orbitsPerTF from " + str(GLOparams["OrbitsPerTF"]) + " to " + str(determined_orbits))
          GLOparams["OrbitsPerTF"] = determined_orbits
+         # the ramp-up shift must be a multiple of the final orbitsPerTF
+         effective_run_start, effective_first_orbit = anchor_origin(run_start, GLOparams["FirstOrbit"], GLOparams["OrbitsPerTF"], ITS_rampup, args.timeframeID != -1)
+         mid_run_timestamp = (effective_run_start + run_end) // 2
+
+    if args.anchoring_only:
+       n_bunches = grplhcif.getBunchFilling().getNBunches()
+       times = [int(t) for t in args.rate_at.split(",") if t.strip()] if args.rate_at else default_rate_times(effective_run_start, run_end)
+       rate_at = lambda ts: retrieve_MinBias_CTPScaler_Rate(raw_rate_at, ts, args.trig_eff, n_bunches, ColSystem, eCM, args.run_number)
+       record = anchoring_record(args.run_number, run_start, GLOparams["EOR"], effective_run_start, run_end, GLOparams,
+                                 effective_first_orbit, ColSystem, eCM, e1, e2, n_bunches,
+                                 retrieve_field(ccdbreader, int(mid_run_timestamp)), rate_series(times, rate_at))
+       record["ctp_source"] = ctp_source
+       with open(args.anchoring_only, "w") as f:
+          json.dump(record, f, indent=1)
+       print(f"Anchoring of run {args.run_number} written to {args.anchoring_only}")
+       return 0
 
     # determine timestamp, and production offset for the final MC job to run
     timestamp = 0
     prod_offset = 0
     if args.timeframeID != -1:
-      # an explicit timeframe is a fixed position in the run, so bound it by the run as recorded;
-      # if it falls past the collisions the rate below is zero and the job is excluded
+      # an explicit timeframe comes from data: it exists even past the recorded end of run,
+      # and its interaction rate is read at the last time the CTP counted collisions
       timestamp = determine_timestamp_from_timeframeID(effective_run_start, GLOparams["EOR"], args.timeframeID, GLOparams["OrbitsPerTF"])
+      timestamp = conditions_timestamp(timestamp, GLOparams["EOR"])
       prod_offset = args.timeframeID
     else:
       timestamp, prod_offset = determine_timestamp(effective_run_start, run_end, [args.split_id - 1, args.prod_split], args.cycle, args.tf, GLOparams["OrbitsPerTF"])
@@ -720,7 +823,8 @@ def main():
     ctp_local_rate_raw = None
 
     if args.ccdb_IRate == True:
-       rate, ctp_local_rate_raw = retrieve_MinBias_CTPScaler_Rate(raw_rate_at, timestamp, args.trig_eff, grplhcif.getBunchFilling().getNBunches(), ColSystem, eCM, args.run_number)
+       rate_time = rate_lookup_time(timestamp, effective_run_start, run_end, args.timeframeID != -1)
+       rate, ctp_local_rate_raw = retrieve_MinBias_CTPScaler_Rate(raw_rate_at, rate_time, args.trig_eff, grplhcif.getBunchFilling().getNBunches(), ColSystem, eCM, args.run_number)
 
        # no collisions here, so nothing to simulate: treat it like any other excluded timestamp
        if rate == None and ctp_local_rate_raw == 0:
@@ -741,12 +845,22 @@ def main():
     # NOTE: forwardargs can - in principle - contain some of the arguments that are appended here. 
     # However, the last passed argument wins, so they would be overwritten. If this should not happen, the option
     # needs to be handled as further below:
-    energyarg = (" -eCM " + str(eCM)) if A1 == A2 else (" -eA " + str(eA) + " -eB " + str(eB))
+    energyarg = (" -eCM " + str(eCM)) if Z1 == Z2 else (" -e1 " + str(e1) + " -e2 " + str(e2))
+    # -eA/-eB cannot be combined with -e1/-e2; the beam energies of the run are used instead
+    if Z1 != Z2 and re.search(r'(?<!\S)-e[AB](?:\s+|=)\S+', forwardargs):
+       print(f"WARNING: -eA/-eB are ignored for run {args.run_number} ({ColSystem}); the beam energies of the run are used")
+       forwardargs = re.sub(r'(?<!\S)-e[AB](?:\s+|=)\S+', ' ', forwardargs)
     forwardargs += " -tf " + str(args.tf) + " --sor " + str(effective_run_start) + " --timestamp " + str(timestamp) + " --production-offset " + str(prod_offset) + " -run " + str(args.run_number) + " --run-anchored --first-orbit "       \
                    + str(effective_first_orbit) + " --orbitsPerTF " + str(GLOparams["OrbitsPerTF"]) + str(energyarg)
     # the following options can be overwritten/influenced from the outside
-    if not re.search(r'(?<!\S)-col(?=[\s=])', forwardargs):
+    user_col = re.search(r'(?<!\S)-col(?:\s+|=)(\S+)', forwardargs)
+    if not user_col:
        forwardargs += ' -col ' + ColSystem
+    elif Z1 != Z2 and user_col.group(1) != ColSystem:
+       # for two different species the order in the name fixes the beam directions; it has to be the one of the run
+       print(f"ERROR: -col {user_col.group(1)} was given, but run {args.run_number} is {ColSystem} "
+             f"(first species = LHC beam 1). Remove -col or give -col {ColSystem}.")
+       exit(1)
     if not '--readoutDets' in forwardargs:
        forwardargs += ' --readoutDets ' + GLOparams['detList']
     if not '-field' in forwardargs:
@@ -767,7 +881,9 @@ def main():
         print (output)
 
         # when we get here, we can publish info about the production (optionally)
-        if args.publish_mcprodinfo == True or os.getenv("PUBLISH_MCPRODINFO") != None:
+        if publishing_disabled():
+          print("MCProdInfo publishing disabled by ALIEN_JDL_DISABLE_MCPRODINFO")
+        elif args.publish_mcprodinfo == True or os.getenv("PUBLISH_MCPRODINFO") != None:
           prod_tag = os.getenv("ALIEN_JDL_LPMPRODUCTIONTAG")
           grid_user_name = os.getenv("JALIEN_USER")
           mcprod_ccdb_server = os.getenv("PUBLISH_MCPRODINFO_CCDBSERVER")
@@ -778,8 +894,19 @@ def main():
                               Col = ColSystem,
                               IntRate =rate,
                               RunNumber = args.run_number,
-                              OrbitsPerTF = GLOparams["OrbitsPerTF"])
-            publish_MCProdInfo(info, username = grid_user_name, ccdb_url = mcprod_ccdb_server)
+                              OrbitsPerTF = GLOparams["OrbitsPerTF"],
+                              McTag = os.getenv("ALIEN_JDL_PACKAGES"),
+                              RecoTag = os.getenv("ALIEN_JDL_O2DPG_ASYNC_RECO_TAG") or None,
+                              FirstOrbitMC = effective_first_orbit,
+                              OutputDir = production_output_dir(os.getenv("ALIEN_JDL_OUTPUTDIR"), args.run_number),
+                              MasterJobID = int(os.getenv("ALIEN_MASTERJOB_ID")) if (os.getenv("ALIEN_MASTERJOB_ID") or "").isdigit() else None)
+            # a failure to publish is reported but does not stop the job
+            try:
+              r = publish_MCProdInfo(info, username = grid_user_name, ccdb_url = mcprod_ccdb_server, complete = True)
+              if r is not None and not 200 <= r.status_code < 300:
+                print(f"WARNING: MCProdInfo was not published (HTTP {r.status_code})")
+            except Exception as e:
+              print(f"WARNING: MCProdInfo was not published: {e}")
           else:
             print("No production tag or GRID user name known. Not publishing MCProdInfo")
 

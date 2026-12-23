@@ -154,6 +154,26 @@ def create_sim_config(args):
         if COLTYPEIR == "OO" or COLTYPEIR == "NeNe" or COLTYPEIR == "pO":
             # 11 ADC channels / MIP
             add(config, {"FV0DigParam.adcChannelsPerMip": "11"})
+    # 2026
+    # first and last run of 2026
+    if 569821 <= int(args.run) and int(args.run) <= 572715:
+        # 14 ADC channels / MIP for FT0
+        add(config, {"FT0DigParam.mMip_in_V": "7", "FT0DigParam.mMV_2_Nchannels": "2", "FT0DigParam.mMV_2_NchannelsInverse": "0.5"})
+        if COLTYPEIR == "PbPb":
+            # 4 ADC channels / MIP
+            add(config, {"FV0DigParam.adcChannelsPerMip": "4"})
+            # central and semicentral FT0 thresholds 
+            add(config, {"FT0DigParam.mtrg_central_trh": "1433", "FT0DigParam.mtrg_semicentral_trh": "35"})
+            # FV0 trigger settings
+            add(config, {"FV0DigParam.NchannelsLevel": "2", "FV0DigParam.InnerChargeLevel": "4", "FV0DigParam.OuterChargeLevel": "4", "FV0DigParam.ChargeLevel": "1080"})
+        if COLTYPEIR == "pp":
+            # central and semicentral FT0 thresholds 
+            add(config, {"FT0DigParam.mtrg_central_trh": "40", "FT0DigParam.mtrg_semicentral_trh": "20"})
+            # FV0 trigger settings
+            add(config, {"FV0DigParam.NchannelsLevel": "2", "FV0DigParam.InnerChargeLevel": "4", "FV0DigParam.OuterChargeLevel": "4", "FV0DigParam.ChargeLevel": "8"})
+            # 15 ADC channels / MIP
+            add(config, {"FV0DigParam.adcChannelsPerMip": "15"})
+
 
     return config
 
@@ -184,12 +204,18 @@ def create_geant_config(args, externalConfigString):
 
     add(config, {"MFTBase.buildAlignment" : "true"})
 
+    # residual MCH misalignment for simulation only, not reconstruction (falls back to MCH/Calib/Align where absent)
+    add(config, {"align-geom.mAlignPaths" : "MCH:MCH/MisCalib/Align"})
+
     # Keep the ZEM calorimeters, drop the +-113 m beam line that makes the ZDC
     # expensive to transport. --with-ZDC asks for the whole thing, and an explicit
     # "--skipModules ZDC" still removes the module altogether.
     if not getattr(args, "with_ZDC", False) and "ZDC" not in getattr(args, "skipModules", []):
         add(config, {"ZDCSimParam.buildBeamLine" : "false"})
     add(config, {"GenTPCLoopers.colsys" : args.col})
+    # MC-DATA embedding simulates small signals at the data collisions; no TPC loopers
+    if len(getattr(args, "data_anchoring", "")) > 0:
+        add(config, {"GenTPCLoopers.loopersVeto" : "true"})
 
     # ----- apply external overwrites from command line -------
     for keyval in externalConfigString.split(";"):
@@ -198,6 +224,59 @@ def create_geant_config(args, externalConfigString):
           add(config, {key : val})
 
     return config
+
+def sim_align_detectors(confKey):
+    """
+    Value of align-geom.mDetectors in a configKeyValues string, trimmed as ConfigurableParam does; "all" when absent.
+    """
+    value = "all"
+    for keyval in confKey.split(";"):
+        key, sep, val = keyval.partition("=")
+        if sep and key.strip() == "align-geom.mDetectors":
+            value = val.strip()
+    return value
+
+def aligned_in_transport(alignDetectors, det):
+    """
+    Whether o2-sim aligns detector det when align-geom.mDetectors=alignDetectors ("all", "none" or a list).
+    """
+    if "none" in alignDetectors:
+        return False
+    if "all" in alignDetectors:
+        return True
+    return det in re.split(r"[ ,]+", alignDetectors)
+
+def geom_align_configkey(alignDetectors):
+    """
+    The align-geom part of the configKeyValues for o2-create-aligned-geometry-workflow; empty for the default "all".
+    """
+    return "" if alignDetectors == "all" else f";align-geom.mDetectors={alignDetectors}"
+
+# O2 DetID names with a geometry (no TST, CTP); --onlyDet throws on any other name
+GEOMETRY_DETECTORS = ["ITS", "TPC", "TRD", "TOF", "PHS", "CPV", "EMC", "HMP", "MFT", "MCH", "MID", "ZDC", "FT0", "FV0", "FDD",
+                      "FOC", "IT3", "TRK", "FT3", "FCT", "TF3", "RCH", "MI3", "ECL", "FD3"]
+
+def geometry_detectors(builtModules, skipModules):
+    """
+    The --onlyDet value for o2-create-aligned-geometry-workflow: the detectors in this job's geometry; "none" if there is none.
+    """
+    dets = [det for det in GEOMETRY_DETECTORS if det in builtModules and det not in skipModules]
+    return ",".join(dets) if dets else "none"
+
+def its_ideal_in_transport(withParallelWorld, alignDetectors):
+    """
+    Whether ITS is ideal in transport: without the parallel world the ideal ITS object is used, else when ITS is not aligned.
+    """
+    return not withParallelWorld or not aligned_in_transport(alignDetectors, "ITS")
+
+def qed_included(pdga, pdgb, with_qed, no_qed, data_anchoring):
+    """
+    Whether to add the QED background. On by default for same-species heavy-ion collisions,
+    off for MC-DATA embedding (the data already carries it). --with-qed forces it on,
+    --no-qed forces it off and wins over everything.
+    """
+    default = pdga == pdgb and pdga != 2212 and len(data_anchoring) == 0
+    return (default or with_qed) and not no_qed
 
 def constructConfigKeyArg(config):
     # flattens dictionary constructed in create_geant_config

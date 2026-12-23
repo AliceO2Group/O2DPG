@@ -57,6 +57,13 @@ public:
     {
       mNFiles++;
     }
+    if (mNFiles > kMaxJobs) {
+      // Just a warning here in case the simulation has a TTL, such as Hyperloop requesting 2e9 events in wagon tests
+      // The generator fails only if job kMaxJobs+1 is really needed.
+      LOG(warn) << nPowhegEvents << " events would need " << mNFiles << " POWHEG jobs of " << mNMaxPerJob
+                << " events, but at most " << kMaxJobs << " jobs can run in one process: generation will stop with a fatal error after "
+                << (unsigned long)kMaxJobs * mNMaxPerJob << " events. Increase maxEventsPerJob if more are needed.";
+    }
     gRandom->SetSeed(0);
     if(!confMaker(confpath))
     {
@@ -123,6 +130,7 @@ public:
       if (parallel)
       {
         dst << "manyseeds 1" << std::endl; // Enables the usage of pwgseeds.dat file to set the seed in parallel mode
+        dst << "maxseeds " << kMaxJobs << std::endl; // POWHEG refuses seed indices above 200 by default
         dst << "parallelstage 4" << std::endl; // Allows event generation based on pre-generated POWHEG configuration files (needed for certain configurations)
       }
       src.close();
@@ -188,15 +196,31 @@ public:
   // Set Generator ReadEvent to wait for the POWHEG events
   Bool_t generateEvent() override
   {
+    if (GeneratorPythia8::generateEvent()) {
+      return true;
+    }
+    // Pythia flags the end of the LHE file only after next() has failed on it,
+    // so the switch to the next POWHEG job is done here and the event is generated
+    // again in the same call, instead of returning a failed (empty) event to O2.
+    if (!mPythia.info.atEndOfFile()) {
+      return false;
+    }
     /** Reinitialise when EOF is reached **/
-    if (mPythia.info.atEndOfFile())
     {
+      // The next job (number mCurrFile+2) writes pwgevents-<mCurrFile>.lhe, however POWHEG has only 4 digits for the index
+      // so a protection is needed here
+      if (mCurrFile + 1 >= kMaxJobs) {
+        LOG(fatal) << "All " << kMaxJobs << " POWHEG jobs (" << (unsigned long)kMaxJobs * mNMaxPerJob
+                   << " events) have been used: POWHEG cannot run more jobs in the same process. Increase maxEventsPerJob.";
+        return false;
+      }
       if(mCurrFile == 0)
       {
         mPythia.readString("Beams:newLHEFsameInit = on");
-        // Create pwgseeds.dat file with a random seed for each line
+        // Create pwgseeds.dat file with a random seed for each line (one per possible job,
+        // so that extra jobs, e.g. when triggers reject events, still find their seed)
         std::ofstream seedfile("pwgseeds.dat");
-        for (int i = 0; i < mNFiles - 1; i++)
+        for (unsigned int i = 0; i < kMaxJobs; i++)
         {
           seedfile << gRandom->Integer(900000000) << std::endl;
         }
@@ -223,8 +247,9 @@ public:
 
 private:
   const std::vector<std::string> mPowhegGen = {"pwhg_main_hvq", "pwhg_main_W", "pwhg_main_Z", "pwhg_main_dijet", "pwhg_main_directphoton"}; // POWHEG executables
-  short int mNFiles = 1;
-  short int mCurrFile = 0;
+  static constexpr unsigned int kMaxJobs = 10000; // POWHEG names parallel output files with a 4-digit seed index (0000-9999), so no more jobs are possible in the same folder
+  unsigned int mNFiles = 1;   // POWHEG jobs needed for the requested events (can exceed kMaxJobs)
+  unsigned int mCurrFile = 0; // index of the POWHEG job being read (0 = first, non-parallel job)
   std::string mExePOW = "";
   std::string mPowhegConf = "";
   std::string mLHEFoutput = "pwgevents.lhe";

@@ -7,6 +7,8 @@
 !---------------------------------------
 
 application hadron !hadron-hadron, hadron-nucleus, or nucleus-nucleus
+!EPOS4 needs the proton as projectile (as a target it is a proton or a neutron at random).
+!The projectile moves in +z here; generateEPOS4(..., rotate=true) turns the event so the proton moves in -z, as in the 2025 p-O run
 set laproj 1  !projectile atomic number
 set maproj 1  !projectile mass number
 set latarg 8  !target atomic number

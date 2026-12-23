@@ -22,6 +22,7 @@
 # - pickup the final list of configKey values from the anchorConfig
 
 import sys
+import os
 import importlib.util
 import argparse
 from os import environ, mkdir
@@ -41,9 +42,9 @@ except (ImportError, ValueError):  # ARM architecture has problems with pandas +
 
 sys.path.append(join(dirname(__file__), '.', 'o2dpg_workflow_utils'))
 
-from o2dpg_workflow_utils import createTask, createGlobalInitTask, dump_workflow, adjust_RECO_environment, isActive, activate_detector, deactivate_detector, compute_n_workers, merge_dicts
+from o2dpg_workflow_utils import createTask, createGlobalInitTask, dump_workflow, adjust_RECO_environment, isActive, activate_detector, deactivate_detector, compute_n_workers, merge_dicts, restrict_to_detector_list
 from o2dpg_qc_finalization_workflow import include_all_QC_finalization
-from o2dpg_sim_config import create_sim_config, create_geant_config, constructConfigKeyArg, option_if_available, overwrite_config
+from o2dpg_sim_config import create_sim_config, create_geant_config, constructConfigKeyArg, option_if_available, overwrite_config, qed_included, sim_align_detectors, geom_align_configkey, its_ideal_in_transport, geometry_detectors
 from o2dpg_dpl_config_tools import dpl_option_from_config, TaskFinalizer, quote_if_needed
 
 # for some JAliEn interaction
@@ -62,6 +63,7 @@ parser.add_argument('--timestamp', type=int, help="Anchoring timestamp (defaults
 parser.add_argument('--conditionDB',help="CCDB url for QC workflows", default='http://alice-ccdb.cern.ch')
 parser.add_argument('--qcdbHost',help="QCDB url for QC object uploading", default='http://ali-qcdbmc-gpn.cern.ch:8083')
 parser.add_argument('--condition-not-after', type=int, help="only consider CCDB objects not created after this timestamp (for TimeMachine)", default=3385078236000)
+parser.add_argument('--ccdb-prefetch', help="JSON list of CCDB objects to download into the local CCDB cache before any other task (see o2dpg_ccdb_prefetch.py)", default=None)
 parser.add_argument('--orbitsPerTF', type=int, help="Timeframe size in number of LHC orbits", default=32)
 parser.add_argument('--anchor-config',help="JSON file to contextualise workflow with external configs (config values etc.) for instance coming from data reco workflows.", default='')
 parser.add_argument('--overwrite-config',help="extra JSON file with configs (config values etc.) overwriting defaults or the config coming from --anchor-config", default='')
@@ -80,9 +82,11 @@ parser.add_argument('-interactionRate',help='Interaction rate, used in digitizat
 parser.add_argument('-bcPatternFile',help='Bunch crossing pattern file, used in digitization (a file name or "ccdb")', default='')
 parser.add_argument('-meanVertexPerRunTxtFile',help='Txt file with mean vertex settings per run', default='')
 parser.add_argument('-eCM',help='CMS energy', default=-1)
-parser.add_argument('-eA',help='Beam A energy', default=-1) #6369 PbPb, 2.510 pp 5 TeV, 4 pPb
-parser.add_argument('-eB',help='Beam B energy', default=-1)
-parser.add_argument('-col',help='collision system: pp, PbPb, pPb, Pbp, ..., in case of embedding collision system of signal', default='pp')
+parser.add_argument('-e1',help='Energy per nucleon of LHC beam 1 (clockwise, moving in -z at ALICE): the first species of -col', default=-1)
+parser.add_argument('-e2',help='Energy per nucleon of LHC beam 2 (anticlockwise, moving in +z at ALICE): the second species of -col', default=-1)
+parser.add_argument('-eA',help='Beam energy for two beams of the same species only (-eB defaults to -eA). For different species use -e1 and -e2.', default=-1) #6369 PbPb, 2.510 pp 5 TeV
+parser.add_argument('-eB',help='See -eA', default=-1)
+parser.add_argument('-col',help='collision system: pp, PbPb, pPb, Pbp, ...; the first species is LHC beam 1 (moving in -z at ALICE), the second LHC beam 2 (+z). In case of embedding collision system of signal', default='pp')
 parser.add_argument('-field',help='L3 field rounded to kGauss, allowed values: +-2,+-5 and 0; +-5U for uniform field; or "ccdb" to take from conditions database', default='ccdb')
 qed_group = parser.add_mutually_exclusive_group()
 qed_group.add_argument('--with-qed', dest='with_qed', action='store_true', default=False, help='Force-enable QED background contribution (on by default for same-species heavy-ion collisions such as Pb-Pb)')
@@ -163,6 +167,10 @@ parser.add_argument('--mft-assessment-full', action='store_true', help='enables 
 parser.add_argument('--tpc-distortion-type', default=0, type=int, help='Simulate distortions in the TPC (0=no distortions, 1=distortions without scaling, 2=distortions with CTP scaling)')
 parser.add_argument('--tpc-corrmap-lumi-mode', default=2, type=int, help='TPC corrections mode (0=linear, 1=derivative, 2=derivative for special MC maps')
 parser.add_argument('--ctp-scaler', default=0, type=float, help='CTP raw scaler value used for distortion simulation')
+parser.add_argument('--no-tpc-mt-digitizer', action='store_true', help='Digitize TPC with one process per lane instead of one multithreaded device')
+parser.add_argument('--GeantMT', action='store_true', help='Run the Geant4 transport multi-threaded (o2-sim --isMT 1, needs -e TGeant4)')
+parser.add_argument('--tpc-mt-digitizer', action='store_true', help=argparse.SUPPRESS) # the default now; kept for compatibility
+parser.add_argument('--tpc-sector-seeding', action='store_true', help='Seed the TPC digitizer per sector so that the digits do not depend on the number of lanes')
 # Global Forward reconstruction configuration
 parser.add_argument('--fwdmatching-assessment-full', action='store_true', help='enables complete assessment of global forward reco')
 parser.add_argument('--fwdmatching-4-param', action='store_true', help='excludes q/pt from matching parameters')
@@ -241,10 +249,20 @@ if args.overwrite_config != '':
    # merge the dictionaries into anchorConfig, the latter takes precedence
    merge_dicts(anchorConfig, config_overwrite)
 
+async_envfile = 'env_async.env' if environ.get('ALIEN_JDL_O2DPG_ASYNC_RECO_TAG') is not None else None
+
+# Check if either ITS or MFT are in the staggered mode (either from the async reco workflow or imposed externally).
+# Note thas some QC tracks at the moment need to be suppressed in this mode
+staggITS = ' --enable-its-staggering ' if environ.get('ALIEN_JDL_ITS_STAGGERED') == '1' and option_if_available('o2-its-reco-workflow', '--enable-its-staggering', envfile=async_envfile) != '' else ''
+# MFT still needs to update its reconstruction to account for per-layer input, uncomment line below whtb it is ready and remove "Ignoring ..." stuff.
+#staggMFT = ' --enable-mft-staggering ' if environ.get('ALIEN_JDL_MFT_STAGGERED') == '1' and option_if_available('o2-mft-reco-workflow', '--enable-mft-staggering', envfile=async_envfile) != '' else ''
+#if environ.get('ALIEN_JDL_MFT_STAGGERED') == '1':
+#   print ("Ignoring ALIEN_JDL_MFT_STAGGERED as the MFT reconstruction is not yet ready to take it")
+staggMFT = ''
+
 # We still may need adjust configurations manually for consistency:
 #
 # * Force simpler TPC digitization of if TPC reco does not have the mc-time-gain option or remap to a different CCDB object if we are anchored to 2023:
-async_envfile = 'env_async.env' if environ.get('ALIEN_JDL_O2DPG_ASYNC_RECO_TAG') is not None else None
 tpcreco_mctimegain = option_if_available('o2-tpc-reco-workflow', '--tpc-mc-time-gain', envfile=async_envfile)
 if tpcreco_mctimegain == '':
    # TODO: Upload all MC time gain objects to TestReco and remove year dependence
@@ -297,8 +315,23 @@ elif readout_detectors != 'all' and activeDetectors != 'all':
     activeDetectors = ','.join(r & a)
 # the last case: simply take what comes from the anchored config
 
-# convert to set/hashmap
-activeDetectors = { det:1 for det in activeDetectors.split(',') if det not in args.skipModules and det not in args.skipReadout}
+# convert to set/hashmap, keeping only detectors that the chosen detector list builds (e.g. no TRD in ALICE2.1)
+try:
+    builtModules = restrict_to_detector_list(args.detectorList)
+except (OSError, ValueError, KeyError, TypeError) as e:
+    print(f"Error: cannot read detector list {args.detectorList}: {e!r}")
+    sys.exit(1)
+# IT3 replaces ITS when the detector list builds it
+useIT3 = 'IT3' in builtModules
+skipped = {det for det in args.skipModules + args.skipReadout + ([] if args.with_ZDC else ['ZDC'])}
+requested = [det for det in activeDetectors.split(',') if det]
+dropped = [det for det in requested if det != 'all' and det not in builtModules]
+if dropped:
+    print(f"Detectors {dropped} are not built by detector list {args.detectorList}; dropped")
+activeDetectors = { det:1 for det in requested if det not in dropped and det not in skipped }
+if not activeDetectors:
+    print(f"Error: no active detector left after applying detector list {args.detectorList} and the skip options")
+    sys.exit(1)
 for det in activeDetectors:
     activate_detector(det)
 for det in args.skipModules:
@@ -451,6 +484,14 @@ NWORKERS=args.n_workers
 
 SKIPMODULES = " ".join(["--skipModules"] + args.skipModules) if len(args.skipModules) > 0 else ""
 SIMENGINE=args.e
+if args.GeantMT and SIMENGINE != 'TGeant4':
+    print('ERROR: --GeantMT needs -e TGeant4')
+    sys.exit(1)
+# multi-threaded Geant4 transport, added to the o2-sim transport commands only
+SIMMT = ' --isMT 1' if args.GeantMT else ''
+# Geant4 is loaded by dlopen and needs a glibc static TLS reserve. It is set per task, because the global
+# environment does not replace a GLIBC_TUNABLES that already exists, as it does truncated in GRID jobs.
+GEANT4_TASK_ENV={'GLIBC_TUNABLES': 'glibc.rtld.optional_static_tls=32768'}
 BFIELD=args.field
 RNDSEED=args.seed # typically the argument should be the jobid, but if we get None the current time is used for the initialisation
 random.seed(RNDSEED)
@@ -459,13 +500,19 @@ SIMSEED = random.randint(1, 900000000 - NTIMEFRAMES - 1) # PYTHIA maximum seed i
 
 # ---- initialize global (physics variables) for signal parts ----
 ECMS=float(args.eCM)
-EBEAMA=float(args.eA)
-EBEAMB=float(args.eB)
 NSIGEVENTS=args.ns
 GENERATOR=args.gen
 if GENERATOR =='':
    print('o2dpg_sim_workflow: Error! generator name not provided')
    exit(1)
+
+# the multithreaded TPC digitizer is the default; it needs TPC digit chunking
+tpc_mt_digitizer = not args.no_tpc_mt_digitizer and not args.no_tpc_digitchunking
+if args.tpc_mt_digitizer and not tpc_mt_digitizer:
+   print('o2dpg_sim_workflow: Error! --tpc-mt-digitizer conflicts with --no-tpc-mt-digitizer or --no-tpc-digitchunking')
+   exit(1)
+if tpc_mt_digitizer and args.tpc_sector_seeding:
+   print('o2dpg_sim_workflow: --tpc-sector-seeding is implied by --tpc-mt-digitizer')
 
 INIFILE=''
 if args.ini!= '':
@@ -481,20 +528,50 @@ PTHATMIN=float(args.ptHatMin)
 PTHATMAX=float(args.ptHatMax)
 
 colsys = {'pp':[2212,2212], 'pPb':[2212,1000822080], 'Pbp':[1000822080,2212], 'PbPb':[1000822080,1000822080], 'pO':[2212,1000080160], 'Op':[1000080160,2212], 'HeO':[1000020040,1000080160], 'OHe':[1000080160,1000020040], 'OO':[1000080160,1000080160], 'NeNe':[1000100200,1000100200]}
+def generator_beams(coltype, check=True):
+   """
+   Translates the beams from the LHC order to the generator order.
+
+   -col, -e1 and -e2 follow the LHC (as GLO/Config/GRPLHCIF does): the first species of the collision
+   system is beam 1 (clockwise), which moves towards the C side (-z) at ALICE, the second species is
+   beam 2 (anticlockwise), which moves towards the A side (+z).
+   The generators (Pythia8: Beams:idA, Beams:eA) call "A" the beam moving in +z and "B" the one moving
+   in -z. Hence generator beam A = LHC beam 2 and generator beam B = LHC beam 1.
+
+   Returns (PDG A, PDG B, energy A, energy B); an energy that was not given is negative.
+   check=False is for the embedding background: the energy options were already checked against -col.
+   """
+   pdg1, pdg2 = colsys[coltype]
+   e1, e2, eA, eB = float(args.e1), float(args.e2), float(args.eA), float(args.eB)
+   if (eA > 0 or eB > 0) and (e1 > 0 or e2 > 0):
+      print('o2dpg_sim_workflow: Error! Give either -e1/-e2 or -eA/-eB, not both')
+      exit(1)
+   if eA > 0 or eB > 0:
+      # for the same species the direction does not matter
+      if pdg1 != pdg2:
+         if check:
+            print('o2dpg_sim_workflow: Error! -eA/-eB do not say which beam moves in which direction and are not '
+                  'accepted for %s. Use -e1 (LHC beam 1, first species, -z) and -e2 (LHC beam 2, second species, +z)' % coltype)
+            exit(1)
+         # -eA belongs to the first species and -eB to the second, as before
+         print('o2dpg_sim_workflow: Careful! -eA/-eB taken as the energies of the first/second species of %s' % coltype)
+         return pdg2, pdg1, eB, eA
+      return pdg2, pdg1, eA, eB
+   return pdg2, pdg1, e2, e1
+
 # translate here collision type to PDG of allowed particles
 COLTYPE=args.col
 if COLTYPE in colsys.keys():
-   PDGA=colsys[COLTYPE][0]
-   PDGB=colsys[COLTYPE][1]
+   PDGA, PDGB, EBEAMA, EBEAMB = generator_beams(COLTYPE)
 else:
    print('o2dpg_sim_workflow: Error! Unknown collision system %s' % COLTYPE)
    exit(1)
 
 doembedding=True if args.embedding=='True' or args.embedding==True else False
 
-# If not set previously, set beam energy B equal to A
-if EBEAMB < 0 and ECMS < 0:
-   EBEAMB=EBEAMA
+# If only one beam energy is set, use it for both beams
+if ECMS < 0 and (EBEAMA < 0) != (EBEAMB < 0):
+   EBEAMA=EBEAMB=max(EBEAMA, EBEAMB)
    print('o2dpg_sim_workflow: Set beam energy same in A and B beams')
    if PDGA != PDGB:
       print('o2dpg_sim_workflow: Careful! Set same energies for different particle beams!')
@@ -517,6 +594,36 @@ BCPATTERN=args.bcPatternFile
 # ----- global background specific stuff -------
 COLTYPEBKG=args.colBkg
 havePbPb = (COLTYPE == 'PbPb' or (doembedding and COLTYPEBKG == "PbPb"))
+
+# TPC loopers are a background effect: with embedding, background and signal get consistent loopers settings
+if doembedding:
+   def loopersKeys(confkey):
+      return [kv.strip() for kv in confkey.split(';') if kv.strip().startswith('GenTPCLoopers.')]
+   def loopersVetoed(confkey):
+      return any(kv.split('=')[0].strip() == 'GenTPCLoopers.loopersVeto' and kv.split('=')[1].strip().lower() in ('true', '1')
+                 for kv in loopersKeys(confkey))
+   if loopersVetoed(args.confKey) or loopersVetoed(args.confKeyBkg):
+      print('o2dpg_sim_workflow: TPC loopers switched off for background and signal')
+      args.confKeyBkg = args.confKeyBkg + ';GenTPCLoopers.loopersVeto=true'
+      args.confKey = args.confKey + ';GenTPCLoopers.loopersVeto=true'
+   else:
+      # Loopers settings given for either transport apply to both; the background's own settings take precedence.
+      # Both transports take colsys from -colBkg, as the loopers are a background effect.
+      # Which transport generates the loopers of a given collision is decided in O2, from the collision context itself.
+      signalLoopersKeys, bkgLoopersKeys = loopersKeys(args.confKey), loopersKeys(args.confKeyBkg)
+      args.confKeyBkg = ';'.join(signalLoopersKeys + ['GenTPCLoopers.colsys=' + COLTYPEBKG, args.confKeyBkg])
+      args.confKey = ';'.join(['GenTPCLoopers.colsys=' + COLTYPEBKG, args.confKey] + bkgLoopersKeys)
+
+# with the CCDB prefetch, the CCDB inputs of the TPC loopers are set explicitly, so that the generator reads what was prefetched
+ccdbPrefetchWorkflowEntries = []
+if args.ccdb_prefetch and len(args.data_anchoring) == 0:
+   from o2dpg_ccdb_prefetch import loopers_entries
+   loopersCCDBEntries, loopersCCDBKeys = loopers_entries([args.confKey, args.confKeyBkg] if doembedding else [args.confKey])
+   if loopersCCDBEntries is not None:
+      ccdbPrefetchWorkflowEntries += loopersCCDBEntries
+      args.confKey = ';'.join(k for k in [loopersCCDBKeys, args.confKey] if k)
+      if doembedding:
+         args.confKeyBkg = ';'.join(k for k in [loopersCCDBKeys, args.confKeyBkg] if k)
 
 workflow={}
 workflow['stages'] = []
@@ -562,9 +669,16 @@ GEOM_PREFETCH_TASK = createTask(name='geomprefetch', cpu='0')
 # We need to query the config if this is done with or without parallel world. This needs to be improved
 # as it could be defaulted in the ConfigKey system
 with_parallel_world = 1 if args.confKey.find("useParallelWorld=1") != -1 else 0
+# The reconstruction geometry is aligned for the same detectors as the transport (align-geom.mDetectors)
+sim_align_dets = sim_align_detectors(args.confKey)
+geom_align_confkey = geom_align_configkey(sim_align_dets)
+its_ideal = 1 if its_ideal_in_transport(with_parallel_world, sim_align_dets) else 0
+# only the detectors in this job's geometry, so that no alignment of an absent detector is read
+geom_onlydet = geometry_detectors(builtModules, args.skipModules)
 geom_cmd = f'''
 # -- Create aligned geometry using ITS ideal alignment to avoid overlaps in geant
 ENABLEPW={with_parallel_world}
+ITS_IDEAL={its_ideal}
 
 # when parallel world processing is disabled we need to switch off ITS alignment
 if [ "${{ENABLEPW}}" == "0" ]; then
@@ -587,12 +701,17 @@ fi
 
 # fetch the global alignment geometry
 ${{O2_ROOT}}/bin/o2-create-aligned-geometry-workflow ${{ALIEN_JDL_CCDB_CONDITION_NOT_AFTER:+--condition-not-after $ALIEN_JDL_CCDB_CONDITION_NOT_AFTER}} \
-      --configKeyValues "HBFUtils.startTime={args.timestamp}" -b --run ${{REMAP_OPT}}
+      --onlyDet {geom_onlydet} --configKeyValues "HBFUtils.startTime={args.timestamp}{geom_align_confkey}" -b --run ${{REMAP_OPT}}
+GEOM_RC="$?"
+if [ ! "${{GEOM_RC}}" == "0" ]; then
+  echo "Problem during creation of the aligned geometry. Exiting."
+  exit ${{GEOM_RC}}
+fi
 
 # copy the object into the CCDB cache
 mkdir -p $ALICEO2_CCDB_LOCALCACHE/GLO/Config/GeometryAligned
 ln -s -f $PWD/o2sim_geometry-aligned.root $ALICEO2_CCDB_LOCALCACHE/GLO/Config/GeometryAligned/snapshot.root
-if [ "$ENABLEPW" == "0" ]; then
+if [ "$ITS_IDEAL" == "1" ]; then
    [[ -f $PWD/its_GeometryTGeo.root ]] && mkdir -p $ALICEO2_CCDB_LOCALCACHE/ITS/Config/Geometry && ln -s -f $PWD/its_GeometryTGeo.root $ALICEO2_CCDB_LOCALCACHE/ITS/Config/Geometry/snapshot.root
 fi
 
@@ -605,6 +724,26 @@ with open("geomprefetcher_script.sh",'w') as f:
 GEOM_PREFETCH_TASK['cmd'] = 'chmod +x ${PWD}/geomprefetcher_script.sh; ${PWD}/geomprefetcher_script.sh'
 workflow['stages'].append(GEOM_PREFETCH_TASK)
 
+# download the CCDB objects of a pilot's list, plus those the workflow knows itself, into the local cache before any other task
+if args.ccdb_prefetch:
+   from o2dpg_ccdb_prefetch import load_list, add_workflow_entries, workflow_entries, workflow_local_paths, LHC_ORBIT_MS
+   ccdb_prefetch_list = add_workflow_entries(load_list(args.ccdb_prefetch),
+                                             ccdbPrefetchWorkflowEntries + workflow_entries(args.run, isActive('TPC')))
+   with open('ccdbprefetch_list.json', 'w') as f:
+      json.dump(ccdb_prefetch_list, f, indent=1)
+   CCDB_PREFETCH_TASK = createTask(name='ccdbprefetch', cpu='0')
+   ccdbMCNotAfter = environ.get('ALIEN_JDL_CCDB_MC_NOT_AFTER')
+   CCDB_PREFETCH_TASK['cmd'] = ' '.join([
+      '${O2DPG_ROOT}/MC/bin/o2dpg_ccdb_prefetch.py',
+      f"--list {quote_if_needed(os.path.abspath('ccdbprefetch_list.json'))}",
+      f'--timestamp {args.timestamp}',
+      f"--span-ms {int(math.ceil(NTIMEFRAMES * int(args.orbitsPerTF) * LHC_ORBIT_MS))}",
+      f'--run {args.run}',
+      f'--mc-not-after {ccdbMCNotAfter}' if ccdbMCNotAfter else '',
+      f'--local {",".join(sorted(workflow_local_paths(with_parallel_world, its_ideal)))}',
+      f'--anchor-not-after {args.condition_not_after}' if args.condition_not_after and args.condition_not_after != 3385078236000 else '',
+      f'--remap {quote_if_needed(ccdbRemap)}' if ccdbRemap else ''])
+   workflow['stages'].append(CCDB_PREFETCH_TASK)
 
 # create/publish the GRPs and other GLO objects for consistent use further down the pipeline
 orbitsPerTF=int(args.orbitsPerTF)
@@ -619,11 +758,9 @@ if len(CONFKEYMV) > 0:
 
 workflow['stages'].append(GRP_TASK)
 
-# QED background is enabled by default only for same-species (heavy-ion) collisions.
-# --with-qed forces it on; --no-qed forces it off and wins over both the default and --with-qed
-# (the two flags are mutually exclusive at the argparse level, so they can never both be set).
-QED_enabled = True if (PDGA==PDGB and PDGA!=2212) else False
-includeQED = (QED_enabled or args.with_qed) and not args.no_qed
+# QED background: on by default for same-species heavy-ion collisions, off for MC-DATA embedding;
+# --with-qed forces it on, --no-qed forces it off (see qed_included)
+includeQED = qed_included(PDGA, PDGB, args.with_qed, args.no_qed, args.data_anchoring)
 signalprefix='sgn'
 
 # No vertexing for event pool generation; otherwise the vertex comes from CCDB and later from CollContext
@@ -690,6 +827,10 @@ PreCollContextTask['cmd'] = task_finalizer([
       ' --nontrivial-mu-distribution ccdb://https://alice-ccdb.cern.ch/FT0/Calib/EventsPerBc',
       f'--QEDinteraction {qedspec}' if includeQED else None
       ], configname = 'precollcontext')
+if len(args.data_anchoring) > 0:
+   # contexts taken from data carry no interaction rate; store the one used for this production
+   PreCollContextTask['cmd'] += ' && python3 ${O2DPG_ROOT}/MC/utils/o2dpg_data_embedding_utils.py --set-interaction-rate ' + str(INTRATE) \
+                                + ' --context ' + ' '.join(f'tf{tf}/collisioncontext.root' for tf in range(1, NTIMEFRAMES + 1))
 workflow['stages'].append(PreCollContextTask)
 
 if doembedding:
@@ -703,16 +844,13 @@ if doembedding:
 
         # PDG translation for background
         if COLTYPEBKG in colsys.keys():
-           PDGABKG=colsys[COLTYPEBKG][0]
-           PDGBBKG=colsys[COLTYPEBKG][1]
+           PDGABKG, PDGBBKG, EBEAMABKG, EBEAMBBKG = generator_beams(COLTYPEBKG, check=False)
         else:
            print('o2dpg_sim_workflow: Error! Unknown background collision system %s' % COLTYPEBKG)
            exit(1)
 
         PROCESSBKG=args.procBkg
         ECMSBKG=float(args.eCM)
-        EBEAMABKG=float(args.eA)
-        EBEAMBBKG=float(args.eB)
 
         if COLTYPEBKG == 'PbPb':
            if ECMSBKG < 0:    # assign 5.02 TeV to Pb-Pb
@@ -722,9 +860,9 @@ if doembedding:
               PROCESSBKG = 'heavy_ion'
               print('o2dpg_sim_workflow: Process type not considered for Pythia8 PbPb')
 
-        # If not set previously, set beam energy B equal to A
-        if EBEAMBBKG < 0 and ECMSBKG < 0:
-           EBEAMBBKG=EBEAMABKG
+        # If only one beam energy is set, use it for both beams
+        if ECMSBKG < 0 and (EBEAMABKG < 0) != (EBEAMBBKG < 0):
+           EBEAMABKG=EBEAMBBKG=max(EBEAMABKG, EBEAMBBKG)
            print('o2dpg_sim_workflow: Set beam energy same in A and B beams')
            if PDGABKG != PDGBBKG:
               print('o2dpg_sim_workflow: Careful! Set same energies for different background beams!')
@@ -767,7 +905,7 @@ if doembedding:
 
         bkgsimneeds = [BKG_CONFIG_task['name'], GRP_TASK['name'], PreCollContextTask['name']]
         BKGtask=createTask(name='bkgsim', lab=["GEANT"], needs=bkgsimneeds, cpu=NWORKERS)
-        BKGtask['cmd']='${O2_ROOT}/bin/o2-sim -e ' + SIMENGINE   + ' -j ' + str(NWORKERS) + ' -n '     + str(NBKGEVENTS) \
+        BKGtask['cmd']='${O2_ROOT}/bin/o2-sim -e ' + SIMENGINE + SIMMT + ' -j ' + str(NWORKERS) + ' -n ' + str(NBKGEVENTS) \
                      + ' -g  '      + str(GENBKG) + ' '    + str(SKIPMODULES)  + ' -o bkg ' + str(INIBKG)                \
                      + ' --field ccdb ' + str(CONFKEYBKG)                                                                \
                      + ('',' --timestamp ' + str(args.timestamp))[args.timestamp!=-1] + ' --run ' + str(args.run)        \
@@ -777,6 +915,7 @@ if doembedding:
 
         if not isActive('all'):
            BKGtask['cmd'] += ' --readoutDetectors ' + " ".join(activeDetectors)
+        BKGtask['env'] = dict(GEANT4_TASK_ENV)
 
         workflow['stages'].append(BKGtask)
 
@@ -807,7 +946,7 @@ if doembedding:
 
 # a list of smaller sensors (used to construct digitization tasks in a parametrized way)
 smallsensorlist = [ "ITS", "TOF", "FDD", "MCH", "MID", "MFT", "HMP", "PHS", "CPV", "ZDC" ]
-if args.detectorList == 'ALICE2.1':
+if useIT3:
     smallsensorlist = ['IT3' if sensor == 'ITS' else sensor for sensor in smallsensorlist]
 
 # a list of detectors that serve as input for the trigger processor CTP --> these need to be processed together for now
@@ -830,17 +969,6 @@ if usebkgcache:
 
 # We download some binary files, necessary for processing
 # Eventually, these files/objects should be queried directly from within these tasks?
-
-# Fix (residual) geometry alignment for simulation stage
-# Detectors that prefer to apply special alignments (for example residual effects) should be listed here and download these files.
-# These object will take precedence over ordinary align objects **and** will only be applied in transport simulation
-# and digitization (Det/Calib/Align is only read in simulation since reconstruction tasks use GLO/Config/AlignedGeometry automatically).
-SIM_ALIGNMENT_PREFETCH_TASK = createTask(name='sim_alignment', cpu='0')
-SIM_ALIGNMENT_PREFETCH_TASK['cmd'] = '${O2_ROOT}/bin/o2-ccdb-downloadccdbfile --host http://alice-ccdb.cern.ch -p MID/MisCalib/Align --timestamp ' + str(args.timestamp) + ' --created-not-after '  \
-                                      + str(args.condition_not_after) + ' -d ${ALICEO2_CCDB_LOCALCACHE}/MID/Calib/Align --no-preserve-path ; '
-SIM_ALIGNMENT_PREFETCH_TASK['cmd'] += '${O2_ROOT}/bin/o2-ccdb-downloadccdbfile --host http://alice-ccdb.cern.ch -p MCH/MisCalib/Align --timestamp ' + str(args.timestamp) + ' --created-not-after ' \
-                                      + str(args.condition_not_after) + ' -d ${ALICEO2_CCDB_LOCALCACHE}/MCH/Calib/Align --no-preserve-path '
-workflow['stages'].append(SIM_ALIGNMENT_PREFETCH_TASK)
 
 # query initial configKey args for signal transport; mainly used to setup generators
 simInitialConfigKeys = create_geant_config(args, args.confKey)
@@ -867,9 +995,7 @@ for tf in range(1, NTIMEFRAMES + 1):
      # determine final conf key for QED simulation
      QEDBaseConfig = "GeneratorExternal.fileName=$O2_ROOT/share/Generators/external/QEDLoader.C;QEDGenParam.yMin=-7;QEDGenParam.yMax=7;QEDGenParam.ptMin=0.001;QEDGenParam.ptMax=1.;QEDGenParam.xSectionHad="+str(XSecSys[COLTYPE])+";QEDGenParam.Z="+str(Zsys[COLTYPE])+";QEDGenParam.cmEnergy="+str(ECMS)+";Diamond.width[2]=6.;"
      QEDCONFKEY = constructConfigKeyArg(create_geant_config(args, QEDBaseConfig + args.confKeyQED))
-     qed_detectorlist = ' ITS MFT FT0 FV0 FDD '
-     if args.detectorList == 'ALICE2.1':
-         qed_detectorlist = qed_detectorlist.replace('ITS', 'IT3')
+     qed_detectorlist = ' ' + ' '.join(det for det in ['IT3' if useIT3 else 'ITS', 'MFT', 'FT0', 'FV0', 'FDD'] if det in builtModules) + ' '
      QED_task['cmd'] = 'o2-sim -e TGeant3 --field ccdb -j ' + str('1') +  ' -o qed'                                   \
                         + ' -n ' + str(NEventsQED) + ' -m ' + qed_detectorlist                                        \
                         + ('', ' --timestamp ' + str(args.timestamp))[args.timestamp!=-1] + ' --run ' + str(args.run) \
@@ -963,7 +1089,7 @@ for tf in range(1, NTIMEFRAMES + 1):
        if eventOffset == None:
         eventOffset = 0
        cmd = 'export HEPMCEVENTSKIP=$(${O2DPG_ROOT}/UTILS/InitHepMCEventSkip.sh ../HepMCEventSkip.json ' + str(eventOffset) + ');'
-     elif tf > 1:
+     else:
        # determine the skip number
        cmd = 'export HEPMCEVENTSKIP=$(${O2DPG_ROOT}/UTILS/ReadHepMCEventSkip.sh ../HepMCEventSkip.json ' + str(tf) + ');'
      SGNGENtask['cmd'] = cmd
@@ -981,6 +1107,7 @@ for tf in range(1, NTIMEFRAMES + 1):
                      + ' --seed ' + str(TFSEED) + ' -n ' + str(NSIGEVENTS)                            \
                      + ' --detectorList ' + args.detectorList                                         \
                      + ' --fromCollContext collisioncontext.root:' + signalprefix
+   SGNGENtask['env'] = dict(GEANT4_TASK_ENV)
    if GENERATOR=="hepmc":
       SGNGENtask['cmd'] += "; RC=$?; ${O2DPG_ROOT}/UTILS/UpdateHepMCEventSkip.sh ../HepMCEventSkip.json " + str(tf) + '; [[ ${RC} == 0 ]]'
    if sep_event_mode == True:
@@ -999,7 +1126,7 @@ for tf in range(1, NTIMEFRAMES + 1):
    sgnmem = 6000 if COLTYPE == 'PbPb' else 4000
    SGNtask=createTask(name='sgnsim_'+str(tf), needs=signalneeds, tf=tf, cwd='tf'+str(tf), lab=["GEANT"],
                       relative_cpu=7/8, n_workers=NWORKERS_TF, mem=str(sgnmem))
-   sgncmdbase = '${O2_ROOT}/bin/o2-sim -e ' + str(SIMENGINE) + ' '  + str(SKIPMODULES) + ' -n ' + str(NSIGEVENTS) + ' --seed ' + str(TFSEED)      \
+   sgncmdbase = '${O2_ROOT}/bin/o2-sim -e ' + str(SIMENGINE) + SIMMT + ' '  + str(SKIPMODULES) + ' -n ' + str(NSIGEVENTS) + ' --seed ' + str(TFSEED)      \
               + ' --field ccdb -j ' + str(NWORKERS_TF) + ' ' + str(CONFKEY) + ' ' + str(INIFILE) + ' -o ' + signalprefix + ' ' + embeddinto       \
               + ' --detectorList ' + args.detectorList                                                                                            \
               + ('', ' --timestamp ' + str(args.timestamp))[args.timestamp!=-1] + ' --run ' + str(args.run)
@@ -1011,6 +1138,7 @@ for tf in range(1, NTIMEFRAMES + 1):
       SGNtask['cmd'] += ' --readoutDetectors ' + " ".join(activeDetectors)
 
    SGNtask['cmd'] += ' --fromCollContext collisioncontext.root'
+   SGNtask['env'] = dict(GEANT4_TASK_ENV)
    workflow['stages'].append(SGNtask)
 
    # some tasks further below still want geometry + grp in fixed names, so we provide it here
@@ -1156,12 +1284,17 @@ for tf in range(1, NTIMEFRAMES + 1):
    TPCDigitask['cmd'] += '${O2_ROOT}/bin/o2-ccdb-downloadccdbfile --host http://alice-ccdb.cern.ch -p TPC/Config/RunInfoV2 --timestamp '   \
                          + str(args.timestamp) + ' --created-not-after ' + str(args.condition_not_after) + ' -d ${ALICEO2_CCDB_LOCALCACHE} ; '
    TPCDigitask['cmd'] += '${O2_ROOT}/bin/o2-sim-digitizer-workflow ' + getDPL_global_options(bigshm=True) + ' -n ' + str(args.ns) + simsoption       \
-                         + ' --onlyDet TPC --TPCuseCCDB --interactionRate ' + str(INTRATE) + '  --tpc-lanes ' + str(NWORKERS_TF)             \
+                         + ' --onlyDet TPC --TPCuseCCDB --interactionRate ' + str(INTRATE)                                                \
                          + ' --incontext ' + str(CONTEXTFILE) + ' --disable-write-ini --early-forward-policy always --forceSelectedDets ' \
                          + ' --tpc-distortion-type ' + str(tpcDistortionType)                                                             \
-                         + ' --n-threads-distortions 1 '                                                                                  \
                          + putConfigValues(["TPCGasParam","TPCGEMParam","TPCEleParam","TPCITCorr","TPCDetParam"],
                                               localCF=tpcLocalCF)
+   if tpc_mt_digitizer:
+      # one device with NWORKERS_TF threads; it always seeds per sector
+      TPCDigitask['cmd'] += ' --tpc-digi-threads ' + str(NWORKERS_TF) + ' --n-threads-distortions ' + str(NWORKERS_TF)
+   else:
+      TPCDigitask['cmd'] += ' --tpc-lanes ' + str(NWORKERS_TF) + ' --n-threads-distortions 1'
+      TPCDigitask['cmd'] += ('',' --tpc-sector-seeding')[args.tpc_sector_seeding]
    TPCDigitask['cmd'] += (' --tpc-chunked-writer','')[args.no_tpc_digitchunking]
    TPCDigitask['cmd'] += ('',' --disable-mc')[args.no_mc_labels]
    # we add any other extra command line options (power user customization) with an environment variable
@@ -1189,7 +1322,7 @@ for tf in range(1, NTIMEFRAMES + 1):
         tneeds += [QED_task['name']]
       commondigicmd = '${O2_ROOT}/bin/o2-sim-digitizer-workflow ' + getDPL_global_options() + ' -n ' + str(args.ns) + simsoption \
                       + ' --interactionRate ' + str(INTRATE) + '  --incontext ' + str(CONTEXTFILE) + ' --disable-write-ini'      \
-                      + putConfigValues(["MFTAlpideParam", "ITSAlpideParam", "ITSDigitizerParam" if args.detectorList == 'ALICE2' else "IT3DigitizerParam"],
+                      + putConfigValues(["MFTAlpideParam", "ITSAlpideParam", "IT3DigitizerParam" if useIT3 else "ITSDigitizerParam"],
                                            localCF={"DigiParams.seed" : str(TFSEED), "MCHDigitizer.seed" : str(TFSEED)}) + QEDdigiargs
 
       if det=='ALLSMALLER': # here we combine all smaller digits in one DPL workflow
@@ -1203,6 +1336,10 @@ for tf in range(1, NTIMEFRAMES + 1):
          detlist = ','.join(smallsensorlist)
          detlist = cleanDetectorInputList(detlist)
          t['cmd'] += commondigicmd + ' --onlyDet ' + detlist
+         if 'ITS' in detlist:
+            t['cmd'] += staggITS
+         if 'MFT' in detlist:
+            t['cmd'] += staggMFT
          t['cmd'] += ' --ccdb-tof-sa --forceSelectedDets '
          t['cmd'] += (' --combine-devices ','')[args.no_combine_dpl_devices]
          t['cmd'] += ('',' --disable-mc')[args.no_mc_labels]
@@ -1215,6 +1352,10 @@ for tf in range(1, NTIMEFRAMES + 1):
          t = createTask(name=name, needs=tneeds, tf=tf, cwd=timeframeworkdir, lab=["DIGI","SMALLDIGI"], cpu='1')
          t['cmd'] = ('','ln -nfs ../bkg_Hits' + str(det) + '.root . ;')[doembedding]
          t['cmd'] += commondigicmd + ' --onlyDet ' + str(det)
+         if det == 'ITS':
+            t['cmd'] += staggITS
+         if det == 'MFT':
+            t['cmd'] += staggMFT
          t['cmd'] += ('',' --disable-mc')[args.no_mc_labels]
          if det == 'TOF':
             t['cmd'] += ' --ccdb-tof-sa'
@@ -1360,13 +1501,13 @@ for tf in range(1, NTIMEFRAMES + 1):
    if not isActive('CTP'):
       # CTP digits won't be produced for this timeframe (CTP not in the readout detector list)
       tpc_corr_scaling_options += ' --disable-ctp-lumi-request'
-      
+
    # why not simply?
    # tpc_corr_scaling_options = ('--lumi-type 1', '')[tpcDistortionType != 0]
 
    # at the moment MC is not ready for the sector edge fluctuations (RS: and does not use IDC but --disable-IDC-scalers can be added only once it is added by the CorrectionMapsOptions::addGlobalOptions)
    tpc_corr_scaling_options += option_if_available('o2-tpc-reco-workflow', '--disable-sec-edge-fluc-correction', envfile=async_envfile)
-   
+
    #<--------- TPC reco task
    if includeTPCSyncMode:
       tpcSyncreconeeds = tpcreconeeds.copy()
@@ -1374,7 +1515,7 @@ for tf in range(1, NTIMEFRAMES + 1):
       TPCSyncRECOtask['cmd'] = '${O2_ROOT}/bin/o2-tpc-reco-workflow ' + getDPL_global_options(bigshm=True, ccdbbackend=False, runcommand=False) \
                                + '--input-type clusters --output-type clusters,disable-writer ' \
                                + putConfigValues()
-      TPCSyncRECOtask['cmd'] += ' | ${O2_ROOT}/bin/o2-gpu-reco-workflow' + getDPL_global_options(bigshm=True, ccdbbackend=True, runcommand=False) \
+      TPCSyncRECOtask['cmd'] += ' | ${O2_ROOT}/bin/o2-gpu-reco-workflow ' + getDPL_global_options(bigshm=True, ccdbbackend=True, runcommand=False) \
                                 + '--input-type clusters --output-type compressed-clusters-flat,clusters,send-clusters-per-sector --filtered-output-specs ' \
                                 + tpc_corr_scaling_options + ' ' + tpc_corr_options_mc \
                                 + putConfigValues(["TPCGasParam", "TPCCorrMap", "trackTuneParams"],
@@ -1409,11 +1550,12 @@ for tf in range(1, NTIMEFRAMES + 1):
 
    #<--------- ITS reco task
    ITSMemEstimate = 12000 if havePbPb else 2000 # PbPb has much large mem requirement for now (in worst case)
-   ITSRECOtask=createTask(name='itsreco_'+str(tf), needs=[getDigiTaskName("ITS" if args.detectorList == 'ALICE2' else "IT3")],
+   ITSRECOtask=createTask(name='itsreco_'+str(tf), needs=[getDigiTaskName("IT3" if useIT3 else "ITS")],
                           tf=tf, cwd=timeframeworkdir, lab=["RECO"], cpu='1', mem=str(ITSMemEstimate))
    ITSRECOtask['cmd'] = task_finalizer([
-     "${O2_ROOT}/bin/o2-its-reco-workflow" if args.detectorList == 'ALICE2' else "${O2_ROOT}/bin/o2-its3-reco-workflow",
+     "${O2_ROOT}/bin/o2-its3-reco-workflow" if useIT3 else "${O2_ROOT}/bin/o2-its-reco-workflow",
      getDPL_global_options(bigshm=havePbPb),
+     staggITS,
      '--tracking-mode async',
      putConfigValues(["ITSVertexerParam",
                       "ITSAlpideParam",
@@ -1439,6 +1581,7 @@ for tf in range(1, NTIMEFRAMES + 1):
    ITSTPCMATCHtask=createTask(name='itstpcMatch_'+str(tf), needs=[TPCRECOtask['name'], ITSRECOtask['name'], FT0RECOtask['name'] if isActive("FT0") else None], tf=tf, cwd=timeframeworkdir, lab=["RECO"], mem='8000', relative_cpu=3/8)
    ITSTPCMATCHtask["cmd"] = task_finalizer([
      '${O2_ROOT}/bin/o2-tpcits-match-workflow',
+     staggITS,
      getDPL_global_options(bigshm=True),
      ' --tpc-track-reader tpctracks.root',
      '--tpc-native-cluster-reader \"--infile tpc-native-clusters.root\"',
@@ -1474,6 +1617,7 @@ for tf in range(1, NTIMEFRAMES + 1):
    TRDTRACKINGtask2['cmd'] = task_finalizer([
       '${O2_ROOT}/bin/o2-trd-global-tracking',
       getDPL_global_options(bigshm=True),
+      staggITS,
       ('',' --disable-mc')[args.no_mc_labels],
       putConfigValues(['ITSClustererParam',
                        'ITSCATrackerParam',
@@ -1537,6 +1681,7 @@ for tf in range(1, NTIMEFRAMES + 1):
    MFTRECOtask['cmd'] += task_finalizer([
       '${O2_ROOT}/bin/o2-mft-reco-workflow',
       getDPL_global_options(),
+      staggMFT,
       putConfigValues(['MFTTracking',
                        'MFTAlpideParam',
                        'ITSClustererParam',
@@ -1664,6 +1809,7 @@ for tf in range(1, NTIMEFRAMES + 1):
    MFTMCHMATCHtask = createTask(name='mftmchMatch_'+str(tf), needs=forwardmatchneeds, tf=tf, cwd=timeframeworkdir, lab=["RECO"], mem='1500')
    MFTMCHMATCHtask['cmd'] = task_finalizer(
       ['${O2_ROOT}/bin/o2-globalfwd-matcher-workflow',
+        staggMFT,
         putConfigValues(['ITSAlpideConfig',
                          'MFTAlpideConfig',
                          'FwdMatching'],{"FwdMatching.useMIDMatch": "true" if isActive("MID") else "false"}),
@@ -1679,7 +1825,7 @@ for tf in range(1, NTIMEFRAMES + 1):
 
    if args.fwdmatching_save_trainingdata == True:
       MFTMCHMATCHTraintask = createTask(name='mftmchMatchTrain_'+str(tf), needs=[MCHMIDMATCHtask['name'], MFTRECOtask['name']], tf=tf, cwd=timeframeworkdir, lab=["RECO"], mem='1500')
-      MFTMCHMATCHTraintask['cmd'] = '${O2_ROOT}/bin/o2-globalfwd-matcher-workflow ' + putConfigValues(['ITSAlpideConfig','MFTAlpideConfig'],{"FwdMatching.useMIDMatch":"true"})
+      MFTMCHMATCHTraintask['cmd'] = '${O2_ROOT}/bin/o2-globalfwd-matcher-workflow ' + staggMFT + putConfigValues(['ITSAlpideConfig','MFTAlpideConfig'],{"FwdMatching.useMIDMatch":"true"})
       MFTMCHMATCHTraintask['cmd']+= getDPL_global_options()
       workflow['stages'].append(MFTMCHMATCHTraintask)
 
@@ -1722,19 +1868,21 @@ for tf in range(1, NTIMEFRAMES + 1):
    pvfinder_matching_sources = cleanDetectorInputList(pvfinder_matching_sources)
 
    pvfinderneeds = [TRDTRACKINGtask2['name'] if isActive("TRD") else None,
+                    ITSRECOtask['name'] if isActive("ITS") else None,
+                    TPCRECOtask['name'] if isActive("TPC") else None,
+                    MFTRECOtask['name'] if isActive("MFT") else None,
+                    MCHRECOtask['name'] if isActive("MCH") else None,
                     FT0RECOtask['name'] if isActive("FT0") else None,
                     FV0RECOtask['name'] if isActive("FV0") else None,
                     EMCRECOtask['name'] if isActive("EMC") else None,
                     PHSRECOtask['name'] if isActive("PHS") else None,
                     CPVRECOtask['name'] if isActive("CPV") else None,
                     FDDRECOtask['name'] if isActive("FDD") else None,
-                    ZDCRECOtask['name'] if isActive("ZDC") else None,
-                    HMPMATCHtask['name'] if isActive("HMP") else None,
                     ITSTPCMATCHtask['name'] if isActive("ITS") and isActive("TPC") else None,
                     TOFTPCMATCHERtask['name'] if isActive("TPC") and isActive("TOF") else None,
                     MFTMCHMATCHtask['name'] if isActive("MFT") and isActive("MCH") else None,
                     MCHMIDMATCHtask['name'] if isActive("MCH") and isActive("MID") else None]
-   pvfinderneeds = [ p for p in pvfinderneeds if p != None ]
+   pvfinderneeds = [p for p in pvfinderneeds if p != None]
 
    PVFINDERtask = createTask(name='pvfinder_'+str(tf), needs=pvfinderneeds, tf=tf, cwd=timeframeworkdir, lab=["RECO"], cpu=NWORKERS_TF, mem='4000')
    PVFINDERtask['cmd'] = task_finalizer(
@@ -1769,6 +1917,7 @@ for tf in range(1, NTIMEFRAMES + 1):
    SVFINDERtask = createTask(name='svfinder_'+str(tf), needs=[PVFINDERtask['name'], FT0FV0EMCCTPDIGItask['name']], tf=tf, cwd=timeframeworkdir, lab=["RECO"], cpu=svfinder_cpu, mem='5000')
    SVFINDERtask['cmd'] = task_finalizer(
    [ '${O2_ROOT}/bin/o2-secondary-vertexing-workflow',
+      staggITS,
       getDPL_global_options(bigshm=True),
       svfinder_threads,
       putConfigValues(['svertexer', 'TPCCorrMap', 'GlobalParams'], {"NameConf.mDirMatLUT" : ".."} | tpcLocalCFreco),
@@ -1786,7 +1935,10 @@ for tf in range(1, NTIMEFRAMES + 1):
    aod_info_souces_default = 'ITS-TPC,TPC-TRD,ITS-TPC-TRD,TPC-TOF,ITS-TPC-TOF,TPC-TRD-TOF,ITS-TPC-TRD-TOF,MFT-MCH,MCH-MID,ITS,MFT,TPC,TOF,FT0,MID,EMC,PHS,CPV,ZDC,FDD,HMP,FV0,TRD,MCH,CTP'
    aodinfosources = dpl_option_from_config(anchorConfig, 'o2-aod-producer-workflow', '--info-sources', default_value=aod_info_souces_default)
    aodinfosources = cleanDetectorInputList(aodinfosources)
-   aodneeds = [PVFINDERtask['name'], SVFINDERtask['name']]
+   aodneeds = [PVFINDERtask['name'], SVFINDERtask['name'],
+               HMPMATCHtask['name'] if isActive("HMP") else None,
+               ZDCRECOtask['name'] if isActive("ZDC") else None,
+               MIDRECOtask['name'] if isActive("MID") else None]
 
    if usebkgcache:
      aodneeds += [ BKG_KINEDOWNLOADER_TASK['name'] ]
@@ -1825,6 +1977,8 @@ for tf in range(1, NTIMEFRAMES + 1):
    AODtask['cmd'] += '[ -f AO2D.root ] && rm AO2D.root; '
    AODtask['cmd'] += task_finalizer([
       "${O2_ROOT}/bin/o2-aod-producer-workflow",
+      staggITS,
+      staggMFT,
       "--reco-mctracks-only 1",
       "--aod-writer-keep dangling",
       "--aod-writer-resfile AO2D",
@@ -1866,6 +2020,9 @@ for tf in range(1, NTIMEFRAMES + 1):
                                                          '--tracking-sources-map-extraction',
                                                          default_value='ITS-TPC'))
 
+      # store the MC truth of the residual tracks (branch trkMC of the trackData tree) whenever MC labels are available
+      scdcalib_mc_option = '' if args.no_mc_labels else option_if_available('o2-tpc-scdcalib-interpolation-workflow', '--enable-mc', envfile=async_envfile)
+
       SCDCALIBtask = createTask(name='scdcalib_'+str(tf), needs=[PVFINDERtask['name']], tf=tf, cwd=timeframeworkdir, lab=["CALIB"], mem='4000')
       SCDCALIBtask['cmd'] = task_finalizer(
          [ '${O2_ROOT}/bin/o2-tpc-scdcalib-interpolation-workflow',
@@ -1875,7 +2032,8 @@ for tf in range(1, NTIMEFRAMES + 1):
            '--tracking-sources ' + scdcalib_track_sources,
            '--tracking-sources-map-extraction ' + scdcalib_track_extraction,
            '--sec-per-slot 1 ',
-           '--send-track-data'
+           '--send-track-data',
+           scdcalib_mc_option
         ])
       workflow['stages'].append(SCDCALIBtask)
 
@@ -1898,7 +2056,8 @@ for tf in range(1, NTIMEFRAMES + 1):
            '--enable-track-input',
            '--output-dir ./',
            '--output-type ' +  scdaggreg_outputtype,
-           '--meta-output-dir /dev/null'
+           '--meta-output-dir /dev/null',
+           scdcalib_mc_option
          ])
       workflow['stages'].append(SCDAGGREGtask)
 
@@ -1934,24 +2093,25 @@ for tf in range(1, NTIMEFRAMES + 1):
      ### MFT
 
      # to be enabled once MFT Digits should run 5 times with different configurations
-     if isActive("MFT"):
+     # At the moment QC does not support per-layer digits/clusters, disable these tasks if staggering is requested
+     if isActive("MFT") and not staggMFT:
        for flp in range(5):
          addQCPerTF(taskName='mftDigitsQC' + str(flp),
                     needs=[getDigiTaskName("MFT")],
-                    readerCommand='o2-qc-mft-digits-root-file-reader --mft-digit-infile=mftdigits.root',
+                    readerCommand='o2-itsmft-digit-reader-workflow --runmft --disable-mc --suppress-triggers-output --mft-digit-infile mftdigits.root' + staggMFT,
                     configFilePath='json://${O2DPG_ROOT}/MC/config/QC/json/mft-digits-' + str(flp) + '.json',
                     objectsFile='mftDigitsQC.root')
        addQCPerTF(taskName='mftClustersQC',
                 needs=[MFTRECOtask['name']],
-                readerCommand='o2-global-track-cluster-reader --track-types none --cluster-types MFT',
+                readerCommand='o2-global-track-cluster-reader --track-types none --cluster-types MFT' + staggMFT,
                 configFilePath='json://${O2DPG_ROOT}/MC/config/QC/json/mft-clusters.json')
        addQCPerTF(taskName='mftTracksQC',
                 needs=[MFTRECOtask['name']],
-                readerCommand='o2-global-track-cluster-reader --track-types MFT --cluster-types MFT',
+                readerCommand='o2-global-track-cluster-reader --track-types MFT --cluster-types MFT' + staggMFT,
                 configFilePath='json://${O2DPG_ROOT}/MC/config/QC/json/mft-tracks.json')
        addQCPerTF(taskName='mftMCTracksQC',
                 needs=[MFTRECOtask['name']],
-                readerCommand='o2-global-track-cluster-reader --track-types MFT --cluster-types MFT',
+                readerCommand='o2-global-track-cluster-reader --track-types MFT --cluster-types MFT' + staggMFT,
                 configFilePath='json://${O2DPG_ROOT}/MC/config/QC/json/mft-tracks-mc.json')
 
      ### TPC
@@ -2062,13 +2222,15 @@ for tf in range(1, NTIMEFRAMES + 1):
      ### ITS
      addQCPerTF(taskName='ITSTrackSimTaskQC',
                 needs=[ITSRECOtask['name']],
-                readerCommand='o2-global-track-cluster-reader --track-types "ITS" --cluster-types "ITS"',
+                readerCommand='o2-global-track-cluster-reader --track-types "ITS" --cluster-types "ITS"' + staggITS,
                 configFilePath='json://${O2DPG_ROOT}/MC/config/QC/json/its-mc-tracks-qc.json')
 
-     addQCPerTF(taskName='ITSTracksClustersQC',
-                needs=[ITSRECOtask['name']],
-                readerCommand='o2-global-track-cluster-reader --track-types "ITS" --cluster-types "ITS"',
-                configFilePath='json://${O2DPG_ROOT}/MC/config/QC/json/its-clusters-tracks-qc.json')
+     # At the moment QC does not support per-layer digits/clusters, disable these tasks if staggering is requested
+     if not staggITS:
+         addQCPerTF(taskName='ITSTracksClustersQC',
+                    needs=[ITSRECOtask['name']],
+                    readerCommand='o2-global-track-cluster-reader --track-types "ITS" --cluster-types "ITS"' + staggITS,
+                    configFilePath='json://${O2DPG_ROOT}/MC/config/QC/json/its-clusters-tracks-qc.json')
 
      ### CPV
      if isActive('CPV'):
@@ -2125,32 +2287,61 @@ for tf in range(1, NTIMEFRAMES + 1):
      if isActive('MCH') and isActive('MID') and isActive('MFT') :
         addQCPerTF(taskName='MUONTracksMFTTaskQC',
                 needs=[MFTMCHMATCHtask['name'], MCHMIDMATCHtask['name']],
-                readerCommand='o2-global-track-cluster-reader --track-types "MFT,MCH,MID,MCH-MID,MFT-MCH,MFT-MCH-MID" --cluster-types "MCH,MID,MFT"',
+                readerCommand='o2-global-track-cluster-reader --track-types "MFT,MCH,MID,MCH-MID,MFT-MCH,MFT-MCH-MID" --cluster-types "MCH,MID,MFT"' + staggMFT,
                 configFilePath='json://${O2DPG_ROOT}/MC/config/QC/json/mftmchmid-tracks-task.json')
      elif isActive('MCH') and isActive('MFT') :
         addQCPerTF(taskName='MCHMFTTaskQC',
                 needs=[MFTMCHMATCHtask['name']],
-                readerCommand='o2-global-track-cluster-reader --track-types "MCH,MFT,MFT-MCH" --cluster-types "MCH,MFT"',
+                readerCommand='o2-global-track-cluster-reader --track-types "MCH,MFT,MFT-MCH" --cluster-types "MCH,MFT"' + staggMFT,
                 configFilePath='json://${O2DPG_ROOT}/MC/config/QC/json/mftmch-tracks-task.json')
 
 
    #<------------------ TPC - time-series objects
    # initial implementation taken from comments in https://its.cern.ch/jira/browse/O2-4612
-   # TODO: this needs to be made configurable (as a function of which detectors are actually present)
+   # the inputs follow the active detectors where the time series accepts --track-sources
+   tpcts_sources = ''
+   tpcts_ownreaders = ''
+   if isActive("ITS") and isActive("TPC") and isActive("FT0"):
+      tpcts_sources = option_if_available('o2-tpc-time-series-workflow', '--track-sources', envfile=async_envfile)
+      tpcts_ownreaders = option_if_available('o2-tpc-time-series-workflow', '--disable-root-input', envfile=async_envfile)
+      if not tpcts_sources and tf == 1:
+         print("WARNING: o2-tpc-time-series-workflow has no --track-sources; the TPC time series runs only with TOF and TRD active")
+   if tpcts_sources:
+      # only the tracks which the TRD and TOF matching produce with the anchored configuration
+      trdsrc = trd_track_sources.split(',')
+      tofsrc = toftracksrcdefault.split(',')
+      tpcts_tracklist = ["ITS", "TPC", "ITS-TPC"]
+      tpcts_tracklist += ["ITS-TPC-TRD"] if "ITS-TPC" in trdsrc else []
+      tpcts_tracklist += ["ITS-TPC-TOF"] if "ITS-TPC" in tofsrc else []
+      tpcts_tracklist += ["ITS-TPC-TRD-TOF"] if "ITS-TPC" in trdsrc and "ITS-TPC-TRD" in tofsrc else []
+      tpcts_tracktypes = cleanDetectorInputList(",".join(tpcts_tracklist))
+      tpcts_clustertypes = "FT0,TPC"
+      tpcts_clustertypes += ",TOF" if "TOF" in tpcts_tracktypes else ""
+      tpcts_clustertypes += ",TRD" if "TRD" in tpcts_tracktypes else ""
+      tpcts_detectors = "ITS,TPC,FT0"
+   else:
+      # older async tags (e.g. 2023 apass4, 2024 pp apass1) always ask for TOF and TRD inputs
+      tpcts_tracktypes = "ITS,TPC,ITS-TPC,ITS-TPC-TOF,ITS-TPC-TRD-TOF"
+      tpcts_clustertypes = "FT0,TOF,TPC"
+      tpcts_detectors = "ITS,TPC,FT0,TOF,TRD"
    tpctsneeds = [ TPCRECOtask['name'],
                   ITSTPCMATCHtask['name'],
-                  TOFTPCMATCHERtask['name'],
                   FT0RECOtask['name'],
-                  PVFINDERtask['name'],
-                  TRDTRACKINGtask2['name']
+                  PVFINDERtask['name']
                 ]
+   addWhenActive("TOF", tpctsneeds, TOFTPCMATCHERtask['name'])
+   addWhenActive("TRD", tpctsneeds, TRDTRACKINGtask2['name'])
    TPCTStask = createTask(name='tpctimeseries_'+str(tf), needs=tpctsneeds, tf=tf, cwd=timeframeworkdir, lab=["RECO"], mem='2000', cpu='1')
-   TPCTStask['cmd'] = 'o2-global-track-cluster-reader --disable-mc --cluster-types "FT0,TOF,TPC" --track-types "ITS,TPC,ITS-TPC,ITS-TPC-TOF,ITS-TPC-TRD-TOF"'
+   TPCTStask['cmd'] = f'o2-global-track-cluster-reader --disable-mc --cluster-types "{tpcts_clustertypes}" --track-types "{tpcts_tracktypes}"'
    TPCTStask['cmd'] += ' --primary-vertices '
-   TPCTStask['cmd'] += ' | o2-tpc-time-series-workflow --enable-unbinned-root-output --sample-unbinned-tsallis --sampling-factor 0.01 '
+   TPCTStask['cmd'] += staggITS
+   # newer builds have their own readers; switch them off so that only the reader above runs
+   TPCTStask['cmd'] += f' | o2-tpc-time-series-workflow{tpcts_ownreaders}'
+   TPCTStask['cmd'] += f'{tpcts_sources} "{tpcts_tracktypes},FT0"' if tpcts_sources else ''
+   TPCTStask['cmd'] += ' --enable-unbinned-root-output --sample-unbinned-tsallis --sampling-factor 0.01 '
+   TPCTStask['cmd'] += staggITS
    TPCTStask['cmd'] += putConfigValues() + ' ' + getDPL_global_options(bigshm=True)
-   # could be relaxed or changed once the timerseries worklow is more reactive to input cluster- and track-types
-   addWhenActive("TOF,TPC,FT0", workflow['stages'], TPCTStask)
+   addWhenActive(tpcts_detectors, workflow['stages'], TPCTStask)
 
   # cleanup
   # --------
@@ -2188,6 +2379,10 @@ if not args.make_evtpool:
       add_analysis_tasks(workflow["stages"], needs=[AOD_merge_task["name"]], is_mc=True, collision_system=COLTYPE)
       if QUALITYCONTROL_ROOT:
          add_analysis_qc_upload_tasks(workflow["stages"], args.productionTag, args.run, "passMC")
+      # analysis always uses the O2Physics of the MC tag, also in 2-tag mode
+      for task in workflow["stages"]:
+         if any(label.startswith("Analysis") for label in task["labels"]):
+            task["alternative_alienv_package"] = "None"
 else:
    wfneeds=['sgngen_' + str(tf) for tf in range(1, NTIMEFRAMES + 1)]
    tfpool=['tf' + str(tf) + '/genevents_Kine.root' for tf in range(1, NTIMEFRAMES + 1)]
@@ -2206,6 +2401,16 @@ if includeTPCResiduals:
    TPCResid_merge_task['cmd'] += '${O2DPG_ROOT}/UTILS/root_merger.py -o o2tpc_residuals.root -i $(grep -v \"^$\" tpcresidmerge_input.txt | paste -sd, -)'
    workflow['stages'].append(TPCResid_merge_task)
 
+
+# the CCDB prefetch comes before every other task
+if args.ccdb_prefetch:
+   from o2dpg_ccdb_prefetch import pin_label_conflicts, load_allowlist, DEFAULT_ALLOWLIST
+   for t in workflow['stages']:
+      if t['name'] not in ('ccdbprefetch', '__global_init_task__') and len(t['needs']) == 0:
+         t['needs'] = ['ccdbprefetch']
+   task_labels = {re.sub(r'_\d+$', '', t['name']): t['labels'] for t in workflow['stages']}
+   for path, readers in pin_label_conflicts(ccdb_prefetch_list, task_labels, load_allowlist(DEFAULT_ALLOWLIST)):
+      print(f"WARNING: CCDB prefetch allow-list keeps pin 'none' for {path}, which reconstruction reads: {', '.join(readers)}")
 
 # adjust for alternate (RECO) software environments
 adjust_RECO_environment(workflow, args.alternative_reco_software)

@@ -50,6 +50,7 @@ print_help()
   echo
   echo "Optional are:"
   echo "ALIEN_JDL_CPULIMIT or CPULIMIT, set the CPU limit of the workflow runner, default: 8,"
+  echo "ALIEN_JDL_MEMLIMIT or MEMLIMIT, set the memory limit of the workflow runner in MB, default: the runner's own (90% of the host),"
   echo "NWORKERS, set the number of workers during detector transport, default: 8,"
   echo "ALIEN_JDL_SIMENGINE or SIMENGINE, choose the transport engine, default: TGeant4,"
   echo "ALIEN_JDL_WORKFLOWDETECTORS, set detectors to be taken into account, default: not-used (take the ones from async-reco)"
@@ -61,7 +62,11 @@ print_help()
   echo "ALIEN_JDL_CCDB_CONDITION_NOT_AFTER, sets the condition_not_after timestamp for CCDB queries"
   echo "ALIEN_O2DPG_FILEGRAPH=FILE, delete intermediate files early, using a FileIOGraph report"
   echo "ALIEN_O2DPG_RESOURCES=FILE, use resource estimates learned by a pilot run instead of sampling them"
+  echo "ALIEN_O2DPG_CCDB_PREFETCH=FILE, download the CCDB objects listed by a pilot run before the first task, each with its own pin"
+  echo "ALIEN_JDL_CCDB_MC_NOT_AFTER, the MC snapshot time of the CCDB prefetch list, overriding the list's mc_not_after"
   echo "DISABLE_QC, set this to disable QC, e.g. to 1"
+  echo "ALIEN_JDL_RUNANALYSISQC=1, run the AnalysisQC on the produced AO2D (needs O2Physics in the environment)"
+  echo "ALIEN_JDL_DISABLE_MCPRODINFO=1, do not publish MCProdInfo to CCDB, e.g. for validation jobs that reuse a production tag"
   echo "CYCLE, to set a cycle number different than 0"
   echo "NSIGEVENTS, to enforce a specific upper limit of events in a timeframe (not counting orbit-early) events"
 }
@@ -104,6 +109,8 @@ alien-token-info >/dev/null 2>&1
 
 # the only four where there is a real default for
 export ALIEN_JDL_CPULIMIT=${ALIEN_JDL_CPULIMIT:-${CPULIMIT:-8}}
+# the workflow runner's memory limit in MB; without it the runner takes 90% of the host's memory
+export ALIEN_JDL_MEMLIMIT=${ALIEN_JDL_MEMLIMIT:-${MEMLIMIT}}
 export ALIEN_JDL_SIMENGINE=${ALIEN_JDL_SIMENGINE:-${SIMENGINE:-TGeant4}}
 # can be passed to contain additional options that will be passed to o2dpg_sim_workflow_anchored.py and eventually to o2dpg_sim_workflow.py
 export ALIEN_JDL_ANCHOR_SIM_OPTIONS=${ALIEN_JDL_ANCHOR_SIM_OPTIONS:--gen pythia8}
@@ -308,6 +315,13 @@ if [[ ! -f workflowconfig.log ]]; then
   echo "Workflowconfig.log file not found"
   exit 1
 fi
+# each reco step must have its complete workflow printout (ending with o2-dpl-run), otherwise the MC would run without the anchored reco settings
+NRECOSTEPS=$(grep -c "^Step [0-9])" workflowconfig.log)
+[[ ${NRECOSTEPS} -eq 0 ]] && NRECOSTEPS=1
+if [[ $(grep -c "#Workflow command" workflowconfig.log) -lt ${NRECOSTEPS} || $(grep -c "^o2-dpl-run " workflowconfig.log) -lt ${NRECOSTEPS} ]]; then
+  echo_error "workflowconfig.log does not contain the complete reco workflow of every step. Exiting."
+  exit 1
+fi
 
 export ALIEN_JDL_LPMPRODUCTIONTAG=$ALIEN_JDL_LPMPRODUCTIONTAG_KEEP
 echo_info "Setting back ALIEN_JDL_LPMPRODUCTIONTAG to $ALIEN_JDL_LPMPRODUCTIONTAG"
@@ -330,7 +344,10 @@ fi
 
 # publish MCPRODINFO for first few jobs of a production
 # if external script exported PUBLISH_MCPRODINFO, it will be published anyways
-if [ -z "$PUBLISH_MCPRODINFO" ] && [ "$SPLITID" -lt 20 ]; then
+# ALIEN_JDL_DISABLE_MCPRODINFO switches publishing off in any case
+if [ "${ALIEN_JDL_DISABLE_MCPRODINFO:-0}" != "0" ]; then
+  echo "Will not publish MCProdInfo (disabled by ALIEN_JDL_DISABLE_MCPRODINFO)"
+elif [ -z "$PUBLISH_MCPRODINFO" ] && [ "$SPLITID" -lt 20 ]; then
   PUBLISH_MCPRODINFO_OPTION="--publish-mcprodinfo"
   echo "Will publish MCProdInfo"
 else
@@ -349,10 +366,27 @@ remainingargs="${remainingargs} -productionTag ${ALIEN_JDL_LPMPRODUCTIONTAG:-ali
 # prepend(!) ALIEN_JDL_ANCHOR_SIM_OPTIONS
 # since the last passed argument wins, e.g. -productionTag cannot be overwritten by the user
 remainingargs="${ALIEN_JDL_ANCHOR_SIM_OPTIONS} ${remainingargs} --anchor-config config-json.json"
+# AnalysisQC on the produced AO2D
+if [[ "${ALIEN_JDL_RUNANALYSISQC}" == "1" ]]; then
+  if [[ -n "${O2PHYSICS_ROOT}" ]]; then
+    remainingargs="${remainingargs} --include-analysis"
+  else
+    echo_info "ALIEN_JDL_RUNANALYSISQC=1 but O2Physics is not loaded, not running AnalysisQC"
+    unset ALIEN_JDL_RUNANALYSISQC
+  fi
+fi
 # apply software tagging choice
 # remainingargs="${remainingargs} ${ALIEN_JDL_O2DPG_ASYNC_RECO_TAG:+--alternative-reco-software ${ALIEN_JDL_O2DPG_ASYNC_RECO_TAG}}"
 ALIEN_JDL_O2DPG_ASYNC_RECO_FROMSTAGE=${ALIEN_JDL_O2DPG_ASYNC_RECO_FROMSTAGE:-RECO}
 remainingargs="${remainingargs} ${ALIEN_JDL_O2DPG_ASYNC_RECO_TAG:+--alternative-reco-software ${PWD}/env_async.env@${ALIEN_JDL_O2DPG_ASYNC_RECO_FROMSTAGE}}"
+# CCDB objects to download before the first task, as learned by a pilot run
+if [ -n "${ALIEN_O2DPG_CCDB_PREFETCH}" ]; then
+  if [ -f "${ALIEN_O2DPG_CCDB_PREFETCH}" ]; then
+    remainingargs="${remainingargs} --ccdb-prefetch ${ALIEN_O2DPG_CCDB_PREFETCH}"
+  else
+    echo_info "CCDB prefetch list ${ALIEN_O2DPG_CCDB_PREFETCH} not found, not prefetching"
+  fi
+fi
 # potentially add CCDB timemachine timestamp
 remainingargs="${remainingargs} ${ALIEN_JDL_CCDB_CONDITION_NOT_AFTER:+--condition-not-after ${ALIEN_JDL_CCDB_CONDITION_NOT_AFTER}}"
 
@@ -412,6 +446,10 @@ else
      targetString="${targetString} '^.*QC.*'" # QC tasks should have QC in the name
    fi
 fi
+# -) AnalysisQC tasks, without the QCDB upload tasks
+if [[ "${ALIEN_JDL_RUNANALYSISQC}" == "1" ]]; then
+  targetString="${targetString} '^Analysis_(?!finalize_).*'"
+fi
 echo_info "Workflow will run with target specification ${targetString}"
 
 # resource estimates learned by a pilot run (o2dpg_sim_metrics.py json-stat)
@@ -423,6 +461,7 @@ fi
 
 ${O2DPG_ROOT}/MC/bin/o2_dpg_workflow_runner.py -f workflow.json -tt ${targetString}                                    \
                                                --cpu-limit ${ALIEN_JDL_CPULIMIT:-8} ${RESOURCE_ARGS}                     \
+                                               ${ALIEN_JDL_MEMLIMIT:+--mem-limit ${ALIEN_JDL_MEMLIMIT}}                \
                                                ${ALIEN_O2DPG_FILEGRAPH:+--remove-files-early ${ALIEN_O2DPG_FILEGRAPH}} \
                                                ${ALIEN_O2DPG_ADDITIONAL_WORKFLOW_RUNNER_ARGS}
 
