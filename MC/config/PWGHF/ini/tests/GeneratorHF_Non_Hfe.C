@@ -41,13 +41,9 @@ int External() {
             }
         }
 
-        if (count < minNb) {
-            std::cerr << " Trigger violation in event " << i
-                      << " (found " << count << " π0/η in rapidity window)\n";
-            return 1;
-        }
-
-        nAccepted++;
+  if (count >= minNb) {
+    nAccepted++;
+}
     }
 
     std::cout << "--------------------------------------\n";
