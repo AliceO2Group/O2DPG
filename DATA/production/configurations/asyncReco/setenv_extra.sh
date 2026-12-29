@@ -592,6 +592,14 @@ if [[ $ALIGNLEVEL != 0 ]]; then
  export CONFIG_EXTRA_PROCESS_o2_its_reco_workflow+=";$ITSEXTRAERR;"
 fi
 
+# ITS and MFT tracks from GenericTracking instead of the O2 trackers, see GTRK_TRACKING_ITS and GTRK_TRACKING_MFT in O2's dpl-workflow.sh
+if [[ $ALIEN_JDL_GTRK_TRACKING_ITS == 1 ]]; then
+  export GTRK_TRACKING_ITS=1
+  # the additional cluster errors of ITSEXTRAERR, per layer and as a sigma in cm instead of a variance
+  export CONFIG_EXTRA_PROCESS_o2_gtrk_its_reco_workflow+=";GTRKRecoITS.clusterSystematicSigmaCM=[$(awk "BEGIN {ib = sqrt($ERRIB); ob = sqrt($ERROB); print ib\",\"ib\",\"ib\",\"ob\",\"ob\",\"ob\",\"ob}")];"
+fi
+[[ $ALIEN_JDL_GTRK_TRACKING_MFT == 1 ]] && export GTRK_TRACKING_MFT=1
+
 # ad-hoc options for GPU reco workflow
 export CONFIG_EXTRA_PROCESS_o2_gpu_reco_workflow+=";GPU_global.dEdxDisableResidualGainMap=1;$TRACKTUNETPC;$VDRIFTPARAMOPTION;"
 
